@@ -3,6 +3,7 @@
 import {
   fetchAirportDetail,
   fetchAvailability,
+  fetchNearbyAirports,
   fetchRegionalTracksBin,
   fetchSegmentDetail,
   searchAirports,
@@ -34,6 +35,9 @@ const state = {
   trailStyle: 'ribbons',
   trailWidthKm: 0.34,
   contextVisible: true,
+  nearbyMode: 'major',
+  nearbyAirports: [],
+  selectedNearbyAirport: null,
   intensity: 1.15,
   dataset: null,
   lastApiStats: null,
@@ -42,6 +46,7 @@ const state = {
   selectedInspectorText: '',
   vrPreview: false,
   abortTracks: null,
+  abortNearby: null,
   abortSearch: null,
   abortSegment: null,
 };
@@ -182,9 +187,10 @@ async function selectAirport(code, autoLoad = true) {
     scene.setAirportReference(state.airport, state.runways, state.radiusKm);
     scene.setCameraPreset('fountain', state.radiusKm);
     clearSelection();
+    clearSelectedNearbyAirport();
 
     if (autoLoad) {
-      await loadRegionalTracks();
+      await Promise.all([loadRegionalTracks(), loadNearbyAirports()]);
     }
   } catch (err) {
     console.error(err);
@@ -192,6 +198,67 @@ async function selectAirport(code, autoLoad = true) {
   } finally {
     setLoading(false);
   }
+}
+
+async function loadNearbyAirports() {
+  if (!state.airport || !scene) return;
+  if (state.abortNearby) state.abortNearby.abort();
+  if (state.nearbyMode === 'off') {
+    state.nearbyAirports = [];
+    scene.setNearbyAirports([], state.airport.icao_code || state.airport.ident, state.radiusKm);
+    return;
+  }
+  state.abortNearby = new AbortController();
+  try {
+    const res = await fetchNearbyAirports(
+      {
+        lat: state.airport.latitude_deg,
+        lon: state.airport.longitude_deg,
+        radiusKm: state.radiusKm,
+        mode: state.nearbyMode,
+        limit: state.nearbyMode === 'all' ? 200 : 120,
+      },
+      state.abortNearby.signal
+    );
+    state.nearbyAirports = res.airports || [];
+    scene.setNearbyAirports(
+      state.nearbyAirports,
+      state.airport.icao_code || state.airport.ident,
+      state.radiusKm
+    );
+  } catch (err) {
+    if (err.name !== 'AbortError') console.error('Nearby airports error:', err);
+  }
+}
+
+function handleSelectNearbyAirport(item) {
+  if (!item || !item.airport) return;
+  state.selectedNearbyAirport = item;
+  const ap = item.airport;
+  const code = ap.icao_code || ap.ident;
+  const iata = ap.iata_code ? ` / ${ap.iata_code}` : '';
+  const body = $('airport-inspector-body');
+  if (body) {
+    body.textContent = [
+      `Code:      ${code}${iata}`,
+      `Name:      ${ap.name}`,
+      `Type:      ${(ap.airport_type || '').replace('_', ' ')}`,
+      `Distance:  ${item.distance_km.toFixed(1)} km from anchor`,
+      `Elevation: ${ap.elevation_ft != null ? ap.elevation_ft + ' ft' : '—'}`,
+      `Runways:   ${(item.runways || []).length} active`,
+      `Location:  ${ap.municipality || '—'} (${ap.iso_country || '—'})`,
+    ].join('\n');
+  }
+  const panel = $('airport-inspector');
+  if (panel) panel.hidden = false;
+  if (vrPanels) vrPanels.markDirty();
+}
+
+function clearSelectedNearbyAirport() {
+  state.selectedNearbyAirport = null;
+  const panel = $('airport-inspector');
+  if (panel) panel.hidden = true;
+  if (vrPanels) vrPanels.markDirty();
 }
 
 async function loadRegionalTracks() {
@@ -226,6 +293,13 @@ async function loadRegionalTracks() {
       limitHit: ds.limitHit,
       timing: ds.timing || null,
     };
+    const limitBanner = $('limit-banner');
+    if (limitBanner) {
+      limitBanner.hidden = !ds.limitHit;
+      if (ds.limitHit) {
+        limitBanner.textContent = `⚠ Point limit reached (${ds.pointCount.toLocaleString()} pts) — narrow window or radius for complete trajectories`;
+      }
+    }
 
     const spanSec = Math.max(1, (endMs - startMs) / 1000);
     state.playheadSec = spanSec;
@@ -413,6 +487,23 @@ function bindUiEvents() {
       scene.setCameraPreset('fountain', state.radiusKm);
     }
     loadRegionalTracks();
+    loadNearbyAirports();
+  });
+
+  $('nearby-select').addEventListener('change', (e) => {
+    state.nearbyMode = e.target.value;
+    clearSelectedNearbyAirport();
+    loadNearbyAirports();
+    if (vrPanels) vrPanels.markDirty();
+  });
+
+  $('btn-close-airport').addEventListener('click', clearSelectedNearbyAirport);
+  $('btn-teleport-airport').addEventListener('click', () => {
+    const sel = state.selectedNearbyAirport;
+    if (!sel || !sel.airport) return;
+    const code = sel.airport.icao_code || sel.airport.ident;
+    clearSelectedNearbyAirport();
+    selectAirport(code, true);
   });
 
   $('window-width-select').addEventListener('change', (e) => {
@@ -566,7 +657,7 @@ async function boot() {
   const camEl = $('cam');
 
   const initScene = async () => {
-    scene = new FlightShadowScene(sceneEl, worldEl, rigEl, camEl, handleSelectSegment);
+    scene = new FlightShadowScene(sceneEl, worldEl, rigEl, camEl, handleSelectSegment, handleSelectNearbyAirport);
     const panelsEl = $('panels');
 
     const vrActions = {
@@ -599,8 +690,30 @@ async function boot() {
         state.radiusKm = rKm;
         $('radius-select').value = String(rKm);
         if (state.airport) scene.setAirportReference(state.airport, state.runways, rKm);
+        if (vrControls && vrControls.inVr) {
+          const vrScale = Math.max(0.0022, Math.min(0.05, 1.75 / Math.max(10, rKm)));
+          worldEl.object3D.scale.setScalar(vrScale);
+        }
         loadRegionalTracks();
+        loadNearbyAirports();
       },
+      getNearbyMode: () => state.nearbyMode,
+      cycleNearbyMode: () => {
+        const order = ['off', 'major', 'all'];
+        state.nearbyMode = order[(order.indexOf(state.nearbyMode) + 1) % order.length];
+        $('nearby-select').value = state.nearbyMode;
+        clearSelectedNearbyAirport();
+        loadNearbyAirports();
+      },
+      getSelectedAirport: () => state.selectedNearbyAirport,
+      teleportSelectedAirport: () => {
+        const sel = state.selectedNearbyAirport;
+        if (!sel || !sel.airport) return;
+        const code = sel.airport.icao_code || sel.airport.ident;
+        clearSelectedNearbyAirport();
+        selectAirport(code, true);
+      },
+      clearSelectedAirport: clearSelectedNearbyAirport,
       setWindowWidth: (sec) => {
         state.windowWidthSec = sec;
         $('window-width-select').value = String(sec);
@@ -677,7 +790,7 @@ async function boot() {
       },
       stepWorldScale: (mult) => {
         const cur = worldEl.object3D.scale.x;
-        const next = Math.max(0.005, Math.min(0.25, cur * mult));
+        const next = Math.max(0.0018, Math.min(0.25, cur * mult));
         worldEl.object3D.scale.setScalar(next);
       },
       stepVerticalScale: (delta) => {
@@ -781,12 +894,19 @@ async function boot() {
       vrActions,
       selectAirport,
       loadRegionalTracks,
+      loadNearbyAirports,
       handleSelectSegment,
+      handleSelectNearbyAirport,
       clearSelection,
+      clearSelectedNearbyAirport,
       setConfig: async (cfg) => {
         if (cfg.radiusKm != null) {
           state.radiusKm = cfg.radiusKm;
           $('radius-select').value = String(cfg.radiusKm);
+        }
+        if (cfg.nearbyMode != null) {
+          state.nearbyMode = cfg.nearbyMode;
+          $('nearby-select').value = cfg.nearbyMode;
         }
         if (cfg.windowStartHour != null) {
           state.windowStartHour = cfg.windowStartHour;

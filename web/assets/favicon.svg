@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="trail" gradientUnits="userSpaceOnUse" x1="17" y1="26" x2="43" y2="21">
+      <stop stop-color="#268bdf" stop-opacity=".12"/>
+      <stop offset=".6" stop-color="#41baff"/>
+      <stop offset="1" stop-color="#e1faff"/>
+    </linearGradient>
+    <clipPath id="radar"><circle cx="32" cy="32" r="25"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="#101722"/>
+  <g clip-path="url(#radar)">
+    <circle cx="32" cy="32" r="15" fill="none" stroke="#527ba7" stroke-width="1.5"/>
+    <path d="M7 32H57 M32 7V57" stroke="#527ba7" stroke-width="1.2"/>
+    <path d="M32 32L54 20 A25 25 0 0 1 48 51Z" fill="#03070e"/>
+    <path d="M32 32L32 7 A25 25 0 0 1 54 20Z" fill="#57bfff" opacity=".25"/>
+    <path d="M16 28 C24 17 34 15 43 20 C35 19 25 21 16 28Z" fill="url(#trail)"/>
+    <circle cx="43" cy="20" r="2.8" fill="#eafaff"/>
+  </g>
+  <circle cx="32" cy="32" r="25" stroke="#d6eeff" stroke-width="2.1" fill="none"/>
+  <path d="M32 4.5V10 M32 54V59.5 M4.5 32H10 M54 32H59.5" stroke="#d6eeff" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="1.5" fill="#b2ddf8"/>
+</svg>

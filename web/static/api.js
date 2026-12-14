@@ -46,6 +46,19 @@ export async function fetchAirportDetail(code, signal) {
   return res.json();
 }
 
+export async function fetchNearbyAirports({ lat, lon, radiusKm, mode = 'major', limit = 150 }, signal) {
+  const qs = new URLSearchParams({
+    lat: String(lat),
+    lon: String(lon),
+    radius_km: String(radiusKm),
+    mode: String(mode),
+    limit: String(limit),
+  });
+  const res = await fetch(`/api/v1/airports/nearby?${qs}`, { signal });
+  if (!res.ok) throw new Error(`Nearby airports failed: HTTP ${res.status}`);
+  return res.json();
+}
+
 export async function fetchSegmentDetail(segmentId, signal) {
   const t0 = performance.now();
   const res = await fetch(`/api/v1/segments/${encodeURIComponent(segmentId)}`, { signal });

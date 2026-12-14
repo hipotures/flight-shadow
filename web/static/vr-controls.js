@@ -169,7 +169,9 @@ export class VrControllerManager {
     this.camEl.object3D.quaternion.identity();
     this.moveVel.set(0, 0, 0);
 
-    const vrScale = 0.035; // 50 km -> 1.75 m radius
+    const s = this.actions.getState();
+    const rKm = Math.max(10, (s && s.radiusKm) || 50);
+    const vrScale = Math.max(0.0022, Math.min(0.05, 1.75 / rKm));
     this.worldObj.scale.setScalar(vrScale);
     this.worldObj.position.set(0, 0.95, -2.1);
 
@@ -324,8 +326,14 @@ export class VrControllerManager {
       return;
     }
 
-    // 3. Single trigger in open space -> 3D trajectory ray pick (works even when panels are hidden!)
+    // 3. Single trigger in open space -> nearby airport pick or 3D trajectory pick
     if (ray) {
+      const pickedAp = this.scene.pickAirportByRay(ray.origin, ray.dir);
+      if (pickedAp) {
+        this._pulseHaptic(hand, 0.28, 30);
+        this.panelRig.markDirty();
+        return;
+      }
       const picked = this.scene.pickByRay(ray.origin, ray.dir, true);
       if (picked) {
         this._pulseHaptic(hand, 0.32, 40);
@@ -449,7 +457,7 @@ export class VrControllerManager {
       this.rcEl.object3D.getWorldPosition(this.tmpB);
       const curDist = Math.max(0.05, this.tmpA.distanceTo(this.tmpB));
       const ratio = curDist / this.twoGripState.startDist;
-      const nextScale = Math.max(0.005, Math.min(0.25, this.twoGripState.startScale * ratio));
+      const nextScale = Math.max(0.0018, Math.min(0.25, this.twoGripState.startScale * ratio));
       this.worldObj.scale.setScalar(nextScale);
     } else if (this.grabState && this.lcEl) {
       this.lcEl.object3D.getWorldPosition(this.tmpA);

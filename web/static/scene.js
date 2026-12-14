@@ -79,12 +79,13 @@ function makeLabelSprite(THREE, text, subtext, opts = {}) {
 }
 
 export class FlightShadowScene {
-  constructor(sceneEl, worldEl, rigEl, camEl, onSelectSegment) {
+  constructor(sceneEl, worldEl, rigEl, camEl, onSelectSegment, onSelectAirport = null) {
     this.sceneEl = sceneEl;
     this.worldEl = worldEl;
     this.rigEl = rigEl;
     this.camEl = camEl;
     this.onSelectSegment = onSelectSegment;
+    this.onSelectAirport = onSelectAirport;
 
     this.THREE = window.THREE;
     this.worldObj = worldEl.object3D;
@@ -102,6 +103,10 @@ export class FlightShadowScene {
     this.runwayGroup.name = 'airport-runways';
     this.refGroup.add(this.runwayGroup);
 
+    this.nearbyGroup = new this.THREE.Group();
+    this.nearbyGroup.name = 'nearby-airports';
+    this.refGroup.add(this.nearbyGroup);
+
     this.tracksGroup = new this.THREE.Group();
     this.tracksGroup.name = 'trajectories';
     this.worldObj.add(this.tracksGroup);
@@ -109,6 +114,7 @@ export class FlightShadowScene {
     // Current state
     this.frame = null; // LocalEnuFrame
     this.dataset = null;
+    this.nearbyMarkers = []; // [{ item, localPos: [x,y,z], labelSprite, isLarge, isMajor }]
     // Float32Array [eastKm, altAboveSurfaceKm, southKm, surfaceCurvatureYKm] per point
     this.sceneCoords = null;
     this.trailMesh = null;
@@ -289,7 +295,7 @@ export class FlightShadowScene {
       (e) => {
         e.preventDefault();
         const factor = Math.exp(e.deltaY * 0.0011);
-        this.orbitDist = Math.max(4, Math.min(1800, this.orbitDist * factor));
+        this.orbitDist = Math.max(4, Math.min(2600, this.orbitDist * factor));
         this.applyCamera();
       },
       { passive: false }
@@ -401,6 +407,7 @@ export class FlightShadowScene {
       new THREE.Vector3(0, 1, 0)
     );
     camGroup.quaternion.setFromRotationMatrix(m);
+    this._updateNearbyLabelVisibility();
   }
 
   _disposeGroup(group) {
@@ -474,8 +481,8 @@ export class FlightShadowScene {
     );
     this.contextGroup.add(discMesh);
 
-    // 2. Curved concentric range rings (10, 25, 50, 100 km) & curved cardinal axes
-    const ringRadii = [10, 25, 50, 100].filter((r) => r <= maxR);
+    // 2. Curved concentric range rings (10, 25, 50, 100, 250, 500 km) & curved cardinal axes
+    const ringRadii = [10, 25, 50, 100, 250, 500].filter((r) => r <= maxR);
     const gridPts = [];
     const gridCols = [];
     for (const r of ringRadii) {
@@ -512,8 +519,8 @@ export class FlightShadowScene {
       gridCols.push(...nsCol, ...nsCol);
     }
 
-    // Subtle geodesic latitude/longitude grid lines within maxR
-    const degStep = maxR >= 80 ? 0.5 : 0.25;
+    // Subtle geodesic latitude/longitude grid lines within maxR (adaptive spacing up to 500 km)
+    const degStep = maxR >= 400 ? 2.0 : maxR >= 200 ? 1.0 : maxR >= 80 ? 0.5 : 0.25;
     const latSpan = maxR / 111.132;
     const lonSpan = maxR / (111.32 * Math.max(0.15, Math.cos((airport.latitude_deg * Math.PI) / 180)));
     const latMin = Math.floor((airport.latitude_deg - latSpan) / degStep) * degStep;
@@ -706,6 +713,212 @@ export class FlightShadowScene {
         )
       );
     }
+  }
+
+  /**
+   * Render regional nearby airports on the curved WGS84 ellipsoid with markers,
+   * optional runway geometry, and distance-aware ICAO labels.
+   */
+  setNearbyAirports(items, anchorCode, radiusKm = 50) {
+    const THREE = this.THREE;
+    this._disposeGroup(this.nearbyGroup);
+    this.nearbyMarkers = [];
+    if (!this.frame || !items || items.length === 0) return;
+
+    const anchorUpper = (anchorCode || '').toUpperCase();
+    const tmp = [0, 0, 0, 0];
+    const tmpA = [0, 0, 0];
+    const tmpB = [0, 0, 0];
+
+    const markerPtsLarge = [];
+    const markerPtsMed = [];
+    const markerPtsSmall = [];
+    const rwPts = [];
+    const stemPts = [];
+    const stemScale = Math.max(0.45, Math.min(3.5, radiusKm * 0.012));
+
+    for (const item of items) {
+      const ap = item.airport;
+      if (!ap || ap.latitude_deg == null || ap.longitude_deg == null) continue;
+      const code = (ap.icao_code || ap.ident || '').toUpperCase();
+      if (code === anchorUpper && item.distance_km < 1.5) continue;
+
+      const altM = (ap.elevation_ft ?? 0) * FEET_TO_METERS;
+      this.frame.toSceneCurvedKm(ap.latitude_deg, ap.longitude_deg, altM, tmp);
+      const x = tmp[0];
+      const y = tmp[3] + tmp[1]; // exact curved-Earth position at true airport elevation
+      const z = tmp[2];
+
+      const isLarge = ap.airport_type === 'large_airport';
+      const isMedium = ap.airport_type === 'medium_airport';
+      const isMajor = isLarge || isMedium;
+
+      if (isLarge) markerPtsLarge.push(x, y + 0.06, z);
+      else if (isMedium) markerPtsMed.push(x, y + 0.06, z);
+      else markerPtsSmall.push(x, y + 0.05, z);
+
+      // Subtle vertical tick stem on curved ground
+      const h = isLarge ? stemScale * 1.4 : isMedium ? stemScale : stemScale * 0.55;
+      stemPts.push(x, y, z, x, y + h, z);
+
+      // Optional runway geometry for nearby airports (from OurAirports)
+      for (const rw of item.runways || []) {
+        if (
+          rw.le_latitude_deg != null &&
+          rw.le_longitude_deg != null &&
+          rw.he_latitude_deg != null &&
+          rw.he_longitude_deg != null
+        ) {
+          const leAlt = (rw.le_elevation_ft ?? ap.elevation_ft ?? 0) * FEET_TO_METERS;
+          const heAlt = (rw.he_elevation_ft ?? ap.elevation_ft ?? 0) * FEET_TO_METERS;
+          this.frame.toSceneKm(rw.le_latitude_deg, rw.le_longitude_deg, leAlt, tmpA);
+          this.frame.toSceneKm(rw.he_latitude_deg, rw.he_longitude_deg, heAlt, tmpB);
+          rwPts.push(tmpA[0], tmpA[1] + 0.03, tmpA[2], tmpB[0], tmpB[1] + 0.03, tmpB[2]);
+        }
+      }
+
+      // Create ICAO label sprite for major airports (and closest small airports)
+      let labelSprite = null;
+      if (isMajor || item.distance_km <= Math.min(radiusKm * 0.45, 45)) {
+        const sub = isLarge && ap.iata_code ? ap.iata_code : '';
+        labelSprite = makeLabelSprite(THREE, code, sub, {
+          width: 176,
+          height: 68,
+          fontSize: isLarge ? 32 : 26,
+          subSize: 18,
+          color: isLarge ? '#fde68a' : isMedium ? '#7dd3fc' : '#94a3b8',
+          subColor: '#cbd5e1',
+          pill: isMajor,
+          bg: 'rgba(7, 12, 22, 0.78)',
+          border: isLarge ? 'rgba(251, 191, 36, 0.65)' : 'rgba(56, 189, 248, 0.45)',
+        });
+        labelSprite.position.set(x, y + h + stemScale * 0.55, z);
+        const s = Math.max(2.6, Math.min(28.0, radiusKm * (isLarge ? 0.095 : 0.075)));
+        labelSprite.scale.set(s, s * 0.39, 1);
+        this.nearbyGroup.add(labelSprite);
+      }
+
+      this.nearbyMarkers.push({
+        item,
+        code,
+        localPos: [x, y + h * 0.5, z],
+        labelSprite,
+        isLarge,
+        isMajor,
+      });
+    }
+
+    const addMarkerPoints = (pts, colorHex, size) => {
+      if (pts.length === 0) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const m = new THREE.Points(
+        g,
+        new THREE.PointsMaterial({
+          color: colorHex,
+          size,
+          sizeAttenuation: false,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+        })
+      );
+      this.nearbyGroup.add(m);
+    };
+
+    addMarkerPoints(markerPtsLarge, 0xfbbf24, 7.5);
+    addMarkerPoints(markerPtsMed, 0x38bdf8, 5.5);
+    addMarkerPoints(markerPtsSmall, 0x64748b, 3.8);
+
+    if (stemPts.length > 0) {
+      const sg = new THREE.BufferGeometry();
+      sg.setAttribute('position', new THREE.Float32BufferAttribute(stemPts, 3));
+      this.nearbyGroup.add(
+        new THREE.LineSegments(
+          sg,
+          new THREE.LineBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.52,
+            depthWrite: false,
+          })
+        )
+      );
+    }
+
+    if (rwPts.length > 0) {
+      const rg = new THREE.BufferGeometry();
+      rg.setAttribute('position', new THREE.Float32BufferAttribute(rwPts, 3));
+      this.nearbyGroup.add(
+        new THREE.LineSegments(
+          rg,
+          new THREE.LineBasicMaterial({
+            color: 0xffd27a,
+            transparent: true,
+            opacity: 0.75,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        )
+      );
+    }
+
+    this._updateNearbyLabelVisibility();
+  }
+
+  /**
+   * Distance-aware label culling to keep regional airport labels crisp and uncluttered.
+   */
+  _updateNearbyLabelVisibility() {
+    if (!this.nearbyMarkers || this.nearbyMarkers.length === 0) return;
+    const dist = this.orbitDist;
+    let shown = 0;
+    const maxLabels = dist > 300 ? 14 : dist > 120 ? 22 : 34;
+
+    for (const m of this.nearbyMarkers) {
+      if (!m.labelSprite) continue;
+      if (m.isLarge) {
+        m.labelSprite.visible = shown < maxLabels;
+      } else if (m.isMajor) {
+        m.labelSprite.visible = dist < 420 && shown < maxLabels;
+      } else {
+        m.labelSprite.visible = dist < 95 && shown < maxLabels;
+      }
+      if (m.labelSprite.visible) shown++;
+    }
+  }
+
+  /**
+   * 3D world-space ray picking for nearby airport markers (VR Touch Plus).
+   */
+  pickAirportByRay(rayOrigin, rayDir) {
+    if (!this.nearbyMarkers || this.nearbyMarkers.length === 0) return null;
+    const THREE = this.THREE;
+    const pWorld = new THREE.Vector3();
+    const toPt = new THREE.Vector3();
+    this.worldObj.updateMatrixWorld(true);
+    const matWorld = this.worldObj.matrixWorld;
+
+    let best = null;
+    let bestAngle = 0.055;
+    for (const m of this.nearbyMarkers) {
+      pWorld.set(m.localPos[0], m.localPos[1], m.localPos[2]).applyMatrix4(matWorld);
+      toPt.subVectors(pWorld, rayOrigin);
+      const dist = toPt.length();
+      if (dist < 0.05) continue;
+      const proj = toPt.dot(rayDir);
+      if (proj <= 0) continue;
+      const perp = Math.sqrt(Math.max(0, dist * dist - proj * proj));
+      const angle = perp / proj;
+      if (angle < bestAngle) {
+        bestAngle = angle;
+        best = m;
+      }
+    }
+    if (best && this.onSelectAirport) {
+      this.onSelectAirport(best.item);
+    }
+    return best;
   }
 
   /**
@@ -1434,6 +1647,29 @@ export class FlightShadowScene {
     let bestSeg = -1;
     let bestDistSq = 0.0022;
 
+    // 0. Check nearby airport markers first on desktop click
+    if (this.onSelectAirport && this.nearbyMarkers.length > 0) {
+      let bestAp = null;
+      let bestApD2 = 0.0018;
+      for (const m of this.nearbyMarkers) {
+        v.set(m.localPos[0], m.localPos[1], m.localPos[2]).multiplyScalar(this.spatialScale);
+        v.project(cam);
+        if (v.z < -1 || v.z > 1) continue;
+        const dx = v.x - nx;
+        const dy = v.y - ny;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestApD2) {
+          bestApD2 = d2;
+          bestAp = m;
+        }
+      }
+      if (bestAp) {
+        this.onSelectAirport(bestAp.item);
+        return;
+      }
+    }
+
+    // 1. Check active head particles first
     for (let i = 0; i < this.activeHeadCount; i++) {
       const b = i * 4;
       const y = this.headCenter[b + 3] + this.headCenter[b + 1] * this.verticalScale;

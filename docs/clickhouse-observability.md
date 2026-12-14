@@ -193,3 +193,27 @@ Verified exact bit-for-bit response match on both `http://127.0.0.1:18080/api/v1
 - **`segment_points`**: Properly pruned by `bloom_filter(0.01)` on `aircraft_id` + monthly partition — reads `1.3%` of `track_points` (`21 ms` p50). No full scan.
 - **`airport_runways` / `segment_aircraft_meta`**: Properly pruned by primary sort keys (`1–2` marks, `2 ms` p50).
 - **`airport_search` / `airport_detail`**: Scan the static 86,529-row `airports` table (`36 ms` / `5 ms` p50) because `airports` is ordered by `(id)` and performs diacritic-folded substring `LIKE`. Because `airports` does not grow with historical ADS-B archives, this is acceptable today and left unoptimized to avoid speculative schema changes.
+
+---
+
+## 6. Wide-Radius (`250 km` / `500 km`) & Regional Airports Benchmarks
+
+Measured against the `2026-12-12` global dataset (`91.52M` rows) with `fs-server` (`FSB1` binary endpoint) and ClickHouse `system.query_log`:
+
+| Workload | Points | Segments | Limit Hit | Payload | CH Exec | CH CPU | CH Peak Mem | Read Rows | Backend Total |
+|---|---:|---:|:---:|---:|---:|---:|---:|---:|---:|
+| `EPKK 250 km 1h` | 31,567 | 218 | No | 0.75 MB | 36 ms | 71.9 ms | 19.89 MiB | 1.34M | 56.0 ms |
+| `EPKK 250 km 6h` | 175,479 | 838 | No | 4.13 MB | 92 ms | 165.2 ms | 49.55 MiB | 1.62M | 158.2 ms |
+| `EPKK 250 km 24h` | 542,398 | 2,350 | No | 12.73 MB | 231 ms | 372.2 ms | 83.60 MiB | 2.01M | 390.8 ms |
+| `EPKK 500 km 1h` | 141,012 | 696 | No | 3.32 MB | 95 ms | 184.8 ms | 39.67 MiB | 3.33M | 129.3 ms |
+| `EPKK 500 km 6h` | 500,000 | 1,559 | **Yes** | 11.65 MB | 230 ms | 416.0 ms | 111.96 MiB | 3.78M | 358.7 ms |
+| `EPKK 500 km 24h` | 1,000,000 | 2,705 | **Yes** | 23.25 MB | 420 ms | 747.1 ms | 226.54 MiB | 4.43M | 632.7 ms |
+| `EGLL 250 km 1h` | 169,588 | 819 | No | 3.99 MB | 101 ms | 171.3 ms | 51.39 MiB | 2.15M | 138.9 ms |
+| `EGLL 250 km 6h` | 500,000 | 1,633 | **Yes** | 11.66 MB | 243 ms | 403.7 ms | 132.83 MiB | 2.85M | 383.8 ms |
+| `EGLL 500 km 1h` | 401,540 | 1,803 | No | 9.43 MB | 220 ms | 384.6 ms | 81.51 MiB | 4.21M | 308.8 ms |
+| `airports_nearby` (EPKK 100 km, major) | 2 airports | — | No | 2.1 KB | 7 ms | 7.6 ms | 8.67 MiB | 94,721 | 9.5 ms |
+| `airports_nearby_runways` (EPKK 100 km) | 2 runways | — | No | — | 2 ms | 2.7 ms | 7.73 MiB | 8,192 | — |
+
+- **Explicit limit disclosure**: When `limit_hit` is `true` (e.g. `EPKK 500 km 6h` at `500,000` pts or `EPKK 500 km 24h` at `1,000,000` pts), both the desktop telemetry panel (`#limit-banner`) and the VR Telemetry panel explicitly warn the user rather than silently truncating trajectories.
+- **Chromium GPU footprint**: `EPKK 250 km 1h` (`ribbons`) uses `7.41 MB` GPU memory (`125,396` vertices, `21` nearby major airports); `EPKK 500 km 6h` (`500k` pts) uses `117.89 MB` GPU memory (`1,993,764` vertices, `77` nearby major airports) before adaptive VR quality fallback.
+- **Visual captures**: [m3.2-epkk-100km-nearby.png](screenshots/m3.2-epkk-100km-nearby.png), [m3.2-epkk-250km-regional.png](screenshots/m3.2-epkk-250km-regional.png), [m3.2-vr-panels-identity.png](screenshots/m3.2-vr-panels-identity.png).

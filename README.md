@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="web/assets/flightshadow.svg" alt="FlightShadow Radar Shadow icon" width="72" height="72">
+</p>
+
 # FlightShadow
 
 **Every flight leaves a trace.**

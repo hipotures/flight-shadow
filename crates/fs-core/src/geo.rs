@@ -172,6 +172,22 @@ mod tests {
     }
 
     #[test]
+    fn h3_disk_covers_250km_and_500km_radii() {
+        // EPKK (50.0777, 19.7848) -> EPKT Katowice (~66 km), EPWA Warsaw (~247 km), LOWW Vienna (~330 km), LKPR Prague (~395 km)
+        let cells_250 = h3_cells_covering_radius(50.077702, 19.7848, 250.0, Resolution::Four);
+        let epkt = lat_lon_to_h3(50.4743, 19.0800, Resolution::Four).unwrap();
+        let epwa = lat_lon_to_h3(52.1657, 20.9671, Resolution::Four).unwrap();
+        assert!(cells_250.contains(&epkt), "250 km disk must cover EPKT");
+        assert!(cells_250.contains(&epwa), "250 km disk must cover EPWA (~247 km)");
+
+        let cells_500 = h3_cells_covering_radius(50.077702, 19.7848, 500.0, Resolution::Four);
+        let loww = lat_lon_to_h3(48.1103, 16.5697, Resolution::Four).unwrap();
+        let lkpr = lat_lon_to_h3(50.1008, 14.2600, Resolution::Four).unwrap();
+        assert!(cells_500.contains(&loww), "500 km disk must cover LOWW (~330 km)");
+        assert!(cells_500.contains(&lkpr), "500 km disk must cover LKPR (~395 km)");
+    }
+
+    #[test]
     fn enu_earth_curvature_separates_from_relative_altitude() {
         // EPKK (50.077702, 19.7848, 791 ft = 241.1 m) to Katowice EPKT ~66 km NW (50.4743, 19.0800, 1025 ft = 312.4 m)
         let origin_alt_m = 791.0 * FEET_TO_METERS;

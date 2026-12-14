@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use fs_clickhouse::queries::RegionalQueryParams;
+use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
 use fs_clickhouse::{QueryTag, next_id};
 use fs_core::segmentation::{
     SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
@@ -234,6 +234,67 @@ async fn get_airport(State(app): State<AppState>, Path(code): Path<String>) -> A
     )
 }
 
+#[derive(Deserialize)]
+struct NearbyAirportsQuery {
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+    mode: Option<String>,
+    limit: Option<u32>,
+}
+
+async fn get_nearby_airports(
+    State(app): State<AppState>,
+    Query(q): Query<NearbyAirportsQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+
+    if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lon) {
+        return Err(bad_request("lat must be in [-90, 90] and lon in [-180, 180]"));
+    }
+    if !(1.0..=500.0).contains(&q.radius_km) {
+        return Err(bad_request("radius_km must be in [1.0, 500.0]"));
+    }
+    let mode_str = q.mode.as_deref().unwrap_or("major").trim().to_ascii_lowercase();
+    let mode = match mode_str.as_str() {
+        "major" => NearbyAirportMode::Major,
+        "all" => NearbyAirportMode::All,
+        _ => return Err(bad_request("mode must be 'major' or 'all'")),
+    };
+    let limit = q.limit.unwrap_or(150).clamp(1, 300);
+
+    let tag = QueryTag::new("airports_nearby", &req_id, "/api/v1/airports/nearby")
+        .with_detail(format!("r={:.0}km,mode={mode_str},limit={limit}", q.radius_km));
+
+    let t_db = Instant::now();
+    let (airports, qids) = app
+        .store
+        .query_nearby_airports_tagged(q.lat, q.lon, q.radius_km, mode, limit, Some(&tag))
+        .await
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    json_with_observability(
+        json!({
+            "query": {
+                "lat": q.lat,
+                "lon": q.lon,
+                "radius_km": q.radius_km,
+                "mode": mode_str,
+                "limit": limit,
+            },
+            "count": airports.len(),
+            "airports": airports,
+        }),
+        &req_id,
+        &qids,
+        t0,
+        db_ms,
+        0.0,
+    )
+}
+
 async fn get_availability(State(app): State<AppState>) -> ApiResponse {
     let t0 = Instant::now();
     let req_id = next_id("req");
@@ -302,8 +363,8 @@ async fn fetch_regional_segments(
     if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lon) {
         return Err(bad_request("lat must be in [-90, 90] and lon in [-180, 180]"));
     }
-    if !(0.1..=250.0).contains(&q.radius_km) {
-        return Err(bad_request("radius_km must be in [0.1, 250.0]"));
+    if !(0.1..=500.0).contains(&q.radius_km) {
+        return Err(bad_request("radius_km must be in [0.1, 500.0]"));
     }
     let start_ms = parse_utc_ms(&q.start)
         .ok_or_else(|| bad_request("invalid 'start' timestamp (use RFC3339 UTC or epoch ms)"))?;
@@ -643,11 +704,14 @@ pub async fn router(app: AppState) -> Result<Router> {
 
     let api = Router::new()
         .route_service("/", ServeFile::new(web_dir.join("index.html")))
+        .route_service("/favicon.ico", ServeFile::new(web_dir.join("assets/favicon.ico")))
+        .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
         .nest_service("/static", ServeDir::new(web_dir.join("static")))
         .nest_service("/vendor", ServeDir::new(web_dir.join("vendor")))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/api/v1/airports/search", get(search_airports))
+        .route("/api/v1/airports/nearby", get(get_nearby_airports))
         .route("/api/v1/airports/{code}", get(get_airport))
         .route("/api/v1/availability", get(get_availability))
         .route("/api/v1/tracks/regional", get(query_regional_tracks))

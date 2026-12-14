@@ -12,7 +12,8 @@ use crate::schema::{
 use anyhow::{Context, Result};
 use clickhouse::Row;
 use fs_core::airports::{AirportRecord, RunwayRecord};
-use fs_core::geo::h3_cells_covering_radius;
+use fs_core::geo::{h3_cells_covering_radius, haversine_distance_m};
+use std::collections::HashMap;
 use fs_core::readsb::{AircraftMetadata, TrackPoint};
 use fs_core::segmentation::ObservationPoint;
 use h3o::Resolution;
@@ -52,6 +53,21 @@ pub struct TableStorageStats {
     pub compressed_bytes: u64,
     pub uncompressed_bytes: u64,
     pub active_parts: u64,
+}
+
+/// Filter mode for nearby regional airport queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearbyAirportMode {
+    Major,
+    All,
+}
+
+/// A nearby airport enriched with geodesic distance from the anchor and its active runways.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NearbyAirportItem {
+    pub airport: AirportRecord,
+    pub distance_km: f64,
+    pub runways: Vec<RunwayRecord>,
 }
 
 impl ClickHouseStore {
@@ -415,6 +431,112 @@ impl ClickHouseStore {
     /// Fetch runways for a given OurAirports provider `airport_ref` ID.
     pub async fn get_runways_for_airport(&self, airport_id: i32) -> Result<Vec<RunwayRecord>> {
         self.get_runways_for_airport_tagged(airport_id, None).await
+    }
+
+    /// Query airports within `radius_km` of `(center_lat, center_lon)` with exact WGS84
+    /// `geoDistance` filtering and batch-fetched runway geometry.
+    pub async fn query_nearby_airports_tagged(
+        &self,
+        center_lat: f64,
+        center_lon: f64,
+        radius_km: f64,
+        mode: NearbyAirportMode,
+        limit: u32,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<NearbyAirportItem>, Vec<String>)> {
+        let radius_m = radius_km * 1000.0;
+        let limit = limit.clamp(1, 300);
+        let type_filter = match mode {
+            NearbyAirportMode::Major => "airport_type IN ('large_airport', 'medium_airport')",
+            NearbyAirportMode::All => {
+                "airport_type IN ('large_airport', 'medium_airport', 'small_airport')"
+            }
+        };
+
+        let (client, qid_ap) = self.tagged_client(tag, "airports_nearby");
+        let sql = format!(
+            "SELECT ?fields FROM airports \
+             WHERE latitude_deg IS NOT NULL \
+               AND longitude_deg IS NOT NULL \
+               AND {type_filter} \
+               AND geoDistance(longitude_deg, latitude_deg, ?, ?) <= ? \
+             ORDER BY \
+               (airport_type = 'large_airport') DESC, \
+               (airport_type = 'medium_airport') DESC, \
+               scheduled_service DESC, \
+               geoDistance(longitude_deg, latitude_deg, ?, ?) ASC \
+             LIMIT ?"
+        );
+
+        let rows = client
+            .query(&sql)
+            .bind(center_lon)
+            .bind(center_lat)
+            .bind(radius_m)
+            .bind(center_lon)
+            .bind(center_lat)
+            .bind(limit)
+            .fetch_all::<AirportRow>()
+            .await
+            .context("query nearby airports")?;
+
+        let mut qids = vec![qid_ap];
+        if rows.is_empty() {
+            return Ok((Vec::new(), qids));
+        }
+
+        // Batch-fetch active runways for returned nearby airports in a single query
+        let id_list = rows
+            .iter()
+            .map(|r| r.id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let rw_tag = tag.map(|t| {
+            QueryTag::new("airports_nearby_runways", &t.request_id, &t.endpoint)
+                .with_detail(&t.detail)
+        });
+        let (rw_client, qid_rw) = self.tagged_client(rw_tag.as_ref(), "airports_nearby_runways");
+        let rw_sql = format!(
+            "SELECT ?fields FROM runways \
+             WHERE airport_ref IN ({id_list}) AND closed = 0 \
+             ORDER BY airport_ref ASC, id ASC"
+        );
+        let rw_rows = rw_client
+            .query(&rw_sql)
+            .fetch_all::<RunwayRow>()
+            .await
+            .context("query nearby airport runways")?;
+        qids.push(qid_rw);
+
+        let mut rw_map: HashMap<i32, Vec<RunwayRecord>> = HashMap::new();
+        for rw in rw_rows {
+            rw_map
+                .entry(rw.airport_ref)
+                .or_default()
+                .push(RunwayRecord::from(rw));
+        }
+
+        let items = rows
+            .into_iter()
+            .map(|a_row| {
+                let id = a_row.id;
+                let airport = AirportRecord::from(a_row);
+                let dist_km = match (airport.latitude_deg, airport.longitude_deg) {
+                    (Some(lat), Some(lon)) => {
+                        haversine_distance_m(center_lat, center_lon, lat, lon) / 1000.0
+                    }
+                    _ => 0.0,
+                };
+                let runways = rw_map.remove(&id).unwrap_or_default();
+                NearbyAirportItem {
+                    airport,
+                    distance_km: (dist_km * 10.0).round() / 10.0,
+                    runways,
+                }
+            })
+            .collect();
+
+        Ok((items, qids))
     }
 
     pub async fn get_runways_for_airport_tagged(

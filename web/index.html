@@ -4,6 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FlightShadow — Historical Air Traffic Visualization</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg?v=1">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png?v=1">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png?v=1">
+  <link rel="shortcut icon" href="/favicon.ico?v=1">
+  <link rel="apple-touch-icon" sizes="192x192" href="/assets/icon-192.png?v=1">
   <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
   <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
   <link rel="stylesheet" href="/static/styles.css">
@@ -37,9 +42,12 @@
     <!-- Top-Left Control Panel -->
     <aside id="control-panel" class="tm-panel fs-panel fs-panel--left">
       <header class="tm-panel__head fs-panel__head">
-        <div>
-          <h1 class="tm-panel__title fs-brand">FLIGHTSHADOW</h1>
-          <span class="tm-panel__meta fs-mono" id="airport-subtitle">Loading…</span>
+        <div class="fs-brand-row">
+          <img src="/assets/flightshadow.svg?v=1" alt="FlightShadow" class="fs-brand-icon" width="28" height="28">
+          <div>
+            <h1 class="tm-panel__title fs-brand">FLIGHTSHADOW</h1>
+            <span class="tm-panel__meta fs-mono" id="airport-subtitle">Loading…</span>
+          </div>
         </div>
         <div class="fs-head-actions">
           <button id="btn-toggle-panel" class="tm-btn tm-btn--sm" data-tm-tip="Toggle controls (H)">Hide</button>
@@ -83,6 +91,8 @@
                 <option value="25">25 km</option>
                 <option value="50" selected>50 km</option>
                 <option value="100">100 km</option>
+                <option value="250">250 km</option>
+                <option value="500">500 km</option>
               </select>
             </div>
           </div>
@@ -154,9 +164,19 @@
             </div>
           </div>
 
-          <div class="fs-label-row">
-            <label class="fs-label" for="context-toggle">Geographic Context (Curved WGS84)</label>
-            <input id="context-toggle" type="checkbox" checked>
+          <div class="fs-grid-2">
+            <div>
+              <label class="fs-label" for="nearby-select">Nearby Airports</label>
+              <select id="nearby-select" class="tm-select fs-select">
+                <option value="off">Off</option>
+                <option value="major" selected>Major</option>
+                <option value="all">All</option>
+              </select>
+            </div>
+            <div class="fs-label-row" style="align-self:end; padding-bottom:4px;">
+              <label class="fs-label" for="context-toggle">Ground WGS84</label>
+              <input id="context-toggle" type="checkbox" checked>
+            </div>
           </div>
 
           <div class="fs-slider-row">
@@ -226,10 +246,23 @@
           </div>
         </div>
         <div class="fs-meta-line fs-mono" id="stat-net">API: —</div>
+        <div class="fs-limit-banner fs-mono" id="limit-banner" hidden>⚠ Point limit reached — narrow time window or radius for complete trajectories</div>
         <div class="fs-legend" id="color-legend">
           <span class="fs-swatch fs-swatch--climb"></span><span>Climb / Dep</span>
           <span class="fs-swatch fs-swatch--desc"></span><span>Desc / Arr</span>
           <span class="fs-swatch fs-swatch--cruise"></span><span>Cruise</span>
+        </div>
+      </div>
+
+      <!-- Selected Nearby Airport Inspector -->
+      <div id="airport-inspector" class="fs-inspector" hidden>
+        <div class="fs-label-row">
+          <span class="fs-label">Nearby Airport</span>
+          <button id="btn-close-airport" class="tm-btn tm-btn--sm">Close</button>
+        </div>
+        <div id="airport-inspector-body" class="fs-mono fs-inspector__body"></div>
+        <div class="fs-btn-row">
+          <button id="btn-teleport-airport" class="tm-btn tm-btn--sm tm-btn--primary">Teleport Here</button>
         </div>
       </div>
 

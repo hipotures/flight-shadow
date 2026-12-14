@@ -93,9 +93,14 @@ class SpatialPanel {
     c.fillStyle = this.isGrabbed ? '#fbbf24' : 'rgba(56, 189, 248, 0.72)';
     c.fillRect(14, 8, this.pw - 28, 3);
 
-    // Grip dots + title
-    drawText(c, '⠿', 24, 41, { size: 24, weight: 700, color: isDragHover ? '#fbbf24' : '#64748b' });
-    drawText(c, this.title, 54, 40, { size: 22, weight: 700, color: '#f8fafc' });
+    // Grip dots + optional Radar Shadow brand icon + title
+    drawText(c, '⠿', 22, 41, { size: 24, weight: 700, color: isDragHover ? '#fbbf24' : '#64748b' });
+    let titleX = 54;
+    if (this.brandIcon && this.brandIcon.complete && this.brandIcon.naturalWidth > 0) {
+      c.drawImage(this.brandIcon, 50, 15, 34, 34);
+      titleX = 94;
+    }
+    drawText(c, this.title, titleX, 40, { size: 22, weight: 700, color: '#f8fafc' });
     drawText(c, this.isGrabbed ? 'MOVING (STICK: DIST)' : 'GRAB HEADER TO MOVE', this.pw - 24, 39, {
       size: 15,
       font: MONO,
@@ -327,16 +332,17 @@ export class VrPanelRig {
         dx += 258;
       }
 
-      // Radius selector
+      // Radius selector (10 .. 500 km)
       drawText(c, 'SPATIAL RADIUS', 28, 748, { size: 18, color: '#94a3b8' });
       let radX = 28;
-      for (const rKm of [10, 25, 50, 100]) {
-        p.button(c, radX, 760, 182, 48, `${rKm} km`, () => this.actions.setRadius(rKm), {
+      for (const rKm of [10, 25, 50, 100, 250, 500]) {
+        p.button(c, radX, 760, 120, 48, `${rKm} km`, () => this.actions.setRadius(rKm), {
           active: s.radiusKm === rKm,
           mono: true,
+          fontSize: 18,
           hoverWidget: hov,
         });
-        radX += 194;
+        radX += 128;
       }
 
       // Loaded Window Width
@@ -477,26 +483,20 @@ export class VrPanelRig {
         px += 206;
       }
 
-      // Trajectory Geometry Style, Width & Geographic Context
+      // Trajectory Geometry Style, Width, Ground Context & Nearby Airports
       const styleCur = this.actions.getTrailStyle();
       const ctxVis = this.actions.getContextVisible();
-      drawText(c, 'TRAJECTORY STYLE & GEOGRAPHIC CONTEXT', 28, 430, { size: 17, color: '#94a3b8' });
-      let tx = 28;
-      for (const [stId, stLbl] of [['lines', 'Fine Lines'], ['ribbons', 'Ribbons'], ['streams', 'Streams'], ['tubes', 'Tubes']]) {
-        p.button(c, tx, 442, 146, 48, stLbl, () => this.actions.setTrailStyle(stId), {
-          active: styleCur === stId,
-          fontSize: 18,
-          hoverWidget: hov,
-        });
-        tx += 156;
-      }
-      p.button(c, 662, 442, 92, 48, 'W −', () => this.actions.stepTrailWidth(-0.08), { mono: true, fontSize: 18, hoverWidget: hov });
-      p.button(c, 762, 442, 92, 48, 'W +', () => this.actions.stepTrailWidth(0.08), { mono: true, fontSize: 18, hoverWidget: hov });
-      p.button(c, 866, 442, 146, 48, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), {
-        active: ctxVis,
-        fontSize: 17,
-        hoverWidget: hov,
-      });
+      const nearbyMode = this.actions.getNearbyMode();
+      const nearbyLbl = nearbyMode === 'off' ? 'Airports: Off' : nearbyMode === 'all' ? 'Airports: All' : 'Airports: Maj';
+      drawText(c, 'TRAJECTORY STYLE, GROUND & NEARBY AIRPORTS', 28, 430, { size: 17, color: '#94a3b8' });
+      p.button(c, 28, 442, 124, 48, 'Lines', () => this.actions.setTrailStyle('lines'), { active: styleCur === 'lines', fontSize: 18, hoverWidget: hov });
+      p.button(c, 160, 442, 124, 48, 'Ribbons', () => this.actions.setTrailStyle('ribbons'), { active: styleCur === 'ribbons', fontSize: 18, hoverWidget: hov });
+      p.button(c, 292, 442, 124, 48, 'Streams', () => this.actions.setTrailStyle('streams'), { active: styleCur === 'streams', fontSize: 18, hoverWidget: hov });
+      p.button(c, 424, 442, 104, 48, 'Tubes', () => this.actions.setTrailStyle('tubes'), { active: styleCur === 'tubes', fontSize: 18, hoverWidget: hov });
+      p.button(c, 536, 442, 64, 48, 'W−', () => this.actions.stepTrailWidth(-0.08), { mono: true, fontSize: 18, hoverWidget: hov });
+      p.button(c, 608, 442, 64, 48, 'W+', () => this.actions.stepTrailWidth(0.08), { mono: true, fontSize: 18, hoverWidget: hov });
+      p.button(c, 682, 442, 142, 48, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), { active: ctxVis, fontSize: 17, hoverWidget: hov });
+      p.button(c, 834, 442, 178, 48, nearbyLbl, () => this.actions.cycleNearbyMode(), { active: nearbyMode !== 'off', fontSize: 17, hoverWidget: hov });
 
       // Scale, Lift, Glow & Reset Layout
       drawText(c, 'SCALE, LIFT, GLOW & LAYOUT', 28, 524, { size: 17, color: '#94a3b8' });
@@ -576,7 +576,7 @@ export class VrPanelRig {
       c.fill();
 
       const lines = [
-        `Points:     ${(m.pointCount || 0).toLocaleString()}   Segments: ${(m.segmentCount || 0).toLocaleString()}`,
+        `Points:     ${(m.pointCount || 0).toLocaleString()}${api.limitHit ? ' (⚠ LIMIT HIT)' : ''}  Segs: ${(m.segmentCount || 0).toLocaleString()}`,
         `Active AC:  ${r.activeHeads || 0}   Draw calls: ${r.drawCalls || 0}`,
         `Style:      ${r.effectiveTrailStyle || 'ribbons'} (${(r.trailWidthKm || 0.34).toFixed(2)} km)  Stride: ${r.vertexStride || 1}×`,
         `GPU Buffer: ${((gpu.gpuBytes || 0) / (1024 * 1024)).toFixed(1)} MB   Quality: ${r.qualityPreset || 'auto'}`,
@@ -584,16 +584,43 @@ export class VrPanelRig {
       ];
       let ly = 172;
       for (const ln of lines) {
-        drawText(c, ln, 28, ly, { size: 19, font: MONO, color: '#cbd5e1' });
+        const isWarn = ln.includes('LIMIT HIT');
+        drawText(c, ln, 28, ly, { size: 19, font: MONO, color: isWarn ? '#fde68a' : '#cbd5e1' });
         ly += 34;
       }
 
       c.fillStyle = 'rgba(120, 152, 196, 0.25)';
       c.fillRect(28, 354, 704, 2);
 
-      drawText(c, 'SELECTED TRAJECTORY', 28, 398, { size: 24, weight: 700, color: '#fbbf24' });
+      const selAp = this.actions.getSelectedAirport();
       const selText = this.actions.getSelectedInspectorText();
-      if (selText) {
+      if (selAp) {
+        const ap = selAp.airport;
+        const code = ap.icao_code || ap.ident;
+        drawText(c, 'SELECTED NEARBY AIRPORT', 28, 398, { size: 24, weight: 700, color: '#38bdf8' });
+        const apRows = [
+          `Code:      ${code}${ap.iata_code ? ' / ' + ap.iata_code : ''}`,
+          `Name:      ${(ap.name || '').slice(0, 32)}`,
+          `Type:      ${(ap.airport_type || '').replace('_', ' ')}`,
+          `Distance:  ${selAp.distance_km.toFixed(1)} km from anchor`,
+          `Elevation: ${ap.elevation_ft != null ? ap.elevation_ft + ' ft' : '—'}`,
+          `Runways:   ${(selAp.runways || []).length} active`,
+          `Country:   ${ap.iso_country || '—'}  ${ap.municipality || ''}`,
+        ];
+        let sy = 446;
+        for (const row of apRows) {
+          drawText(c, row, 28, sy, { size: 21, font: MONO, color: '#f1f5f9' });
+          sy += 38;
+        }
+        p.button(c, 28, 876, 340, 62, `Teleport to ${code}`, () => this.actions.teleportSelectedAirport(), {
+          accent: true,
+          hoverWidget: hov,
+        });
+        p.button(c, 392, 876, 340, 62, 'Close', () => this.actions.clearSelectedAirport(), {
+          hoverWidget: hov,
+        });
+      } else if (selText) {
+        drawText(c, 'SELECTED TRAJECTORY', 28, 398, { size: 24, weight: 700, color: '#fbbf24' });
         let sy = 440;
         for (const row of selText.split('\n')) {
           drawText(c, row, 28, sy, { size: 20, font: MONO, color: '#f1f5f9' });
@@ -607,6 +634,7 @@ export class VrPanelRig {
           hoverWidget: hov,
         });
       } else {
+        drawText(c, 'SELECTED TRAJECTORY', 28, 398, { size: 24, weight: 700, color: '#fbbf24' });
         drawText(c, 'Aim laser at any moving aircraft dart', 28, 448, { size: 21, color: '#94a3b8' });
         drawText(c, 'or luminous stream and pull Trigger', 28, 482, { size: 21, color: '#94a3b8' });
         drawText(c, 'to inspect its full recorded route.', 28, 516, { size: 21, color: '#94a3b8' });
@@ -632,6 +660,13 @@ export class VrPanelRig {
     });
 
     this.panels = { nav, ctrl, info };
+    // Attach official Radar Shadow brand icon to VR Control Deck header
+    const brandImg = new Image();
+    brandImg.onload = () => {
+      ctrl.brandIcon = brandImg;
+      ctrl.dirty = true;
+    };
+    brandImg.src = '/assets/icon-192.png?v=1';
     for (const p of Object.values(this.panels)) {
       this.root.add(p.mesh);
     }
