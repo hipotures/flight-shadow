@@ -10,9 +10,16 @@ FlightShadow is a visual exploration instrument, not a flight simulator, an air 
 
 ## Project status
 
-**Concept and initial design.** No application, importer, database schema or renderer has been implemented yet.
+**Milestones M0 and M1 implemented.** The Rust (edition 2024) workspace, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), and Laravel Rust / Axum / Tokio HTTP API (`fs-server`) are implemented and validated on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). The 3D/WebXR visualization client (M2+) is not implemented yet.
 
-The first milestone is a reproducible import of one complete UTC day of global historical ADS-B data into ClickHouse, followed by measurements of storage footprint and spatial and temporal query performance.
+See [docs/benchmarks.md](docs/benchmarks.md) for measured ingestion throughput, compression comparisons, query latencies, and schema decisions.
+
+## Workspace layout
+
+- `crates/fs-core`: readsb trace parser, OurAirports CSV parsers, WGS84/ECEF/ENU & H3 helpers, defensible trajectory segmentation.
+- `crates/fs-clickhouse`: ClickHouse DDL, RowBinary batch writers, import manifest tracking, spatial/temporal queries.
+- `crates/fs-ingest`: streaming CLI importer (`init-schema`, `import-airports`, `import-adsb`, `stats`).
+- `crates/fs-server`: Laravel Rust + Axum + Tokio HTTP API (`/health/live`, `/health/ready`, `/api/v1/airports/search`, `/api/v1/airports/{code}`, `/api/v1/availability`, `/api/v1/tracks/regional`, `/api/v1/segments/{segment_id}`).
 
 ## Planned experience
 
@@ -51,6 +58,7 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [Data and system architecture](docs/architecture.md)
 - [Technology stack and reference projects](docs/technology.md)
 - [Development roadmap and first benchmark](docs/roadmap.md)
+- [M0 & M1 benchmarks and schema decisions](docs/benchmarks.md)
 - [Agent contribution instructions](AGENTS.md)
 
 ## Candidate data sources

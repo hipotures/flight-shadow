@@ -2,29 +2,29 @@
 
 All milestones are planned. Complete them in order where practical; do not treat this list as a release commitment.
 
-## M0 — One-day global data experiment
+## M0 — One-day global data experiment (Completed)
 
-- [ ] Select one complete available UTC day of ADSB.lol historical data.
-- [ ] Inspect archive layout, compression, trace format, timestamp semantics, units and licensing.
-- [ ] Set up a local ClickHouse instance with a recorded version and storage configuration.
-- [ ] Implement a streaming or bounded-memory importer with small deterministic test fixtures.
-- [ ] Import the selected global dataset; report accepted, rejected and duplicate observations.
-- [ ] Rerun the same input and verify idempotency.
-- [ ] Record compressed storage, elapsed time, throughput and peak temporary disk usage.
-- [ ] Import airport reference data and test lookup by code and name.
+- [x] Select one complete available UTC day of ADSB.lol historical data (`v2026.12.12-planes-readsb-prod-0`).
+- [x] Inspect archive layout, compression, trace format, timestamp semantics, units and licensing.
+- [x] Set up a local ClickHouse instance (`26.11.19.9`) with a recorded version and disk-backed storage configuration.
+- [x] Implement a streaming or bounded-memory importer (`fs-ingest`) with small deterministic test fixtures.
+- [x] Import the selected global dataset; report accepted (`91,522,055`), rejected (`0`) and duplicate (`338,130`) observations.
+- [x] Rerun the same input and verify idempotency.
+- [x] Record compressed storage (`1,207.6 MB`, `13.19 B/row`), elapsed time (`242.4 s`), throughput (`377.6k rows/s`) and peak temporary disk usage (`0 B`).
+- [x] Import airport reference data (`86,529` airports, `49,954` runways) and test lookup by code and name.
 
-Acceptance: a reproducible, validated import with known data coverage and measured storage usage. No multi-year download yet.
+Acceptance: a reproducible, validated import with known data coverage and measured storage usage. No multi-year download yet. See [benchmarks.md](benchmarks.md).
 
-## M1 — Spatial and temporal query layer
+## M1 — Spatial and temporal query layer (Completed)
 
-- [ ] Evaluate candidate sort keys and codecs on the same dataset.
-- [ ] Implement available-date lookup and airport search.
-- [ ] Query regional observations by time, radius and optional altitude.
-- [ ] Group observations into defensible trajectory segments.
-- [ ] Retrieve one segment beyond the current viewport.
-- [ ] Document query limits, ordering and gap semantics.
+- [x] Evaluate candidate sort keys and codecs on the same dataset (6 layouts benchmarked; selected H3 res4 + hourly time + `ZSTD(3)` + `bloom_filter` on `aircraft_id`).
+- [x] Implement available-date lookup and diacritic-insensitive airport search (`fs-server`).
+- [x] Query regional observations by time, radius and optional altitude.
+- [x] Group observations into defensible trajectory segments (`fs-core::segmentation`).
+- [x] Retrieve one segment beyond the current viewport (`GET /api/v1/segments/{segment_id}`).
+- [x] Document query limits, ordering, gap semantics and benchmark results in [benchmarks.md](benchmarks.md).
 
-Acceptance: representative queries return correctly grouped and time-ordered observations with measured latency and read volume.
+Acceptance: representative queries return correctly grouped and time-ordered observations with measured latency and read volume (validated on EPKK and EGLL).
 
 ## M2 — Desktop visualization prototype
 

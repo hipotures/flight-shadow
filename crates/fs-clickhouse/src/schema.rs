@@ -1,0 +1,132 @@
+//! ClickHouse physical DDL definitions.
+//!
+//! The initial `track_points` table uses a baseline time-first sort key with standard
+//! Delta/DoubleDelta + ZSTD(1) codecs so M0 establishes a clean measurement baseline.
+//! M1 benchmarks alternative sort keys (H3 res4 / res5 spatial-first), codecs, and
+//! projections against this dataset before adopting the optimized physical layout.
+
+/// Create the `flightshadow` database if it does not exist.
+pub fn ddl_create_database(database: &str) -> String {
+    format!("CREATE DATABASE IF NOT EXISTS {database}")
+}
+
+/// Optimized M1 `track_points` DDL selected via empirical benchmarks on 91.5M global observations:
+/// - Spatial-first H3 resolution-4 + hourly time + aircraft sort key
+/// - DoubleDelta/Delta + ZSTD(3) compression (13.19 bytes/row on disk)
+/// - `bloom_filter(0.01)` skipping index on `aircraft_id` (0.2% overhead, 7.8x faster cold segment lookup)
+pub const DDL_TRACK_POINTS: &str = r#"
+CREATE TABLE IF NOT EXISTS track_points (
+    observed_at DateTime64(3, 'UTC') CODEC(DoubleDelta, ZSTD(3)),
+    aircraft_id String CODEC(ZSTD(3)),
+    latitude_e6 Int32 CODEC(Delta, ZSTD(3)),
+    longitude_e6 Int32 CODEC(Delta, ZSTD(3)),
+    h3_res4 UInt64 CODEC(ZSTD(3)),
+    h3_res5 UInt64 CODEC(ZSTD(3)),
+    baro_alt_ft Nullable(Int32) CODEC(ZSTD(3)),
+    geom_alt_ft Nullable(Int32) CODEC(ZSTD(3)),
+    on_ground Nullable(UInt8) CODEC(ZSTD(3)),
+    ground_speed_kt Nullable(Float32) CODEC(ZSTD(3)),
+    track_deg Nullable(Float32) CODEC(ZSTD(3)),
+    vertical_rate_fpm Nullable(Int32) CODEC(ZSTD(3)),
+    flags UInt8 CODEC(ZSTD(3)),
+    callsign LowCardinality(Nullable(String)) CODEC(ZSTD(3)),
+    source_type LowCardinality(Nullable(String)) CODEC(ZSTD(3)),
+    source_id UInt32 CODEC(ZSTD(3)),
+    INDEX idx_aircraft aircraft_id TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(observed_at)
+ORDER BY (h3_res4, toStartOfHour(observed_at), aircraft_id, observed_at)
+SETTINGS index_granularity = 8192
+"#;
+
+pub const DDL_AIRCRAFT_METADATA: &str = r#"
+CREATE TABLE IF NOT EXISTS aircraft_metadata (
+    source_id UInt32,
+    aircraft_id String,
+    registration Nullable(String),
+    aircraft_type LowCardinality(Nullable(String)),
+    description Nullable(String),
+    operator Nullable(String),
+    year Nullable(String),
+    db_flags Nullable(UInt32),
+    point_count UInt32,
+    first_observed_at DateTime64(3, 'UTC'),
+    last_observed_at DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree()
+ORDER BY (aircraft_id, source_id)
+"#;
+
+pub const DDL_AIRPORTS: &str = r#"
+CREATE TABLE IF NOT EXISTS airports (
+    id Int32,
+    ident String,
+    airport_type LowCardinality(String),
+    name String,
+    latitude_deg Nullable(Float64),
+    longitude_deg Nullable(Float64),
+    elevation_ft Nullable(Int32),
+    continent LowCardinality(Nullable(String)),
+    iso_country LowCardinality(Nullable(String)),
+    iso_region LowCardinality(Nullable(String)),
+    municipality Nullable(String),
+    scheduled_service UInt8,
+    icao_code Nullable(String),
+    iata_code Nullable(String),
+    gps_code Nullable(String),
+    local_code Nullable(String),
+    keywords Nullable(String)
+)
+ENGINE = MergeTree()
+ORDER BY (id)
+"#;
+
+pub const DDL_RUNWAYS: &str = r#"
+CREATE TABLE IF NOT EXISTS runways (
+    id Int32,
+    airport_ref Int32,
+    airport_ident String,
+    length_ft Nullable(Int32),
+    width_ft Nullable(Int32),
+    surface LowCardinality(Nullable(String)),
+    lighted UInt8,
+    closed UInt8,
+    le_ident Nullable(String),
+    le_latitude_deg Nullable(Float64),
+    le_longitude_deg Nullable(Float64),
+    le_elevation_ft Nullable(Int32),
+    le_heading_deg_t Nullable(Float32),
+    he_ident Nullable(String),
+    he_latitude_deg Nullable(Float64),
+    he_longitude_deg Nullable(Float64),
+    he_elevation_ft Nullable(Int32),
+    he_heading_deg_t Nullable(Float32)
+)
+ENGINE = MergeTree()
+ORDER BY (airport_ref, id)
+"#;
+
+pub const DDL_IMPORT_MANIFESTS: &str = r#"
+CREATE TABLE IF NOT EXISTS import_manifests (
+    import_id String,
+    source_id UInt32,
+    source_kind LowCardinality(String),
+    source_url String,
+    checksum_sha256 String,
+    parser_version String,
+    status LowCardinality(String),
+    files_processed UInt64,
+    points_parsed UInt64,
+    points_accepted UInt64,
+    points_rejected UInt64,
+    points_duplicate UInt64,
+    min_observed_at Nullable(DateTime64(3, 'UTC')),
+    max_observed_at Nullable(DateTime64(3, 'UTC')),
+    started_at DateTime64(3, 'UTC'),
+    completed_at Nullable(DateTime64(3, 'UTC')),
+    error_message Nullable(String)
+)
+ENGINE = MergeTree()
+ORDER BY (import_id, started_at)
+"#;
