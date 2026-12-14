@@ -5,6 +5,63 @@ pub mod rows;
 pub mod schema;
 
 use clickhouse::Client;
+use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Generate a collision-free, time-ordered identifier for HTTP requests and ClickHouse queries.
+pub fn next_id(prefix: &str) -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    format!("{prefix}-{ms:x}-{pid:x}-{seq:06x}")
+}
+
+/// Application-level metadata attached to ClickHouse queries via `query_id` and JSON `log_comment`.
+#[derive(Debug, Clone)]
+pub struct QueryTag {
+    pub category: String,
+    pub request_id: String,
+    pub endpoint: String,
+    pub detail: String,
+}
+
+impl QueryTag {
+    pub fn new(
+        category: impl Into<String>,
+        request_id: impl Into<String>,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        Self {
+            category: category.into(),
+            request_id: request_id.into(),
+            endpoint: endpoint.into(),
+            detail: String::new(),
+        }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    /// Encode this tag as a compact JSON string for ClickHouse `log_comment`.
+    pub fn to_log_comment(&self) -> String {
+        json!({
+            "app": "flightshadow",
+            "category": self.category,
+            "request_id": self.request_id,
+            "endpoint": self.endpoint,
+            "detail": self.detail,
+        })
+        .to_string()
+    }
+}
 
 /// Connection configuration for ClickHouse.
 #[derive(Debug, Clone)]
@@ -51,5 +108,45 @@ impl ClickHouseStore {
 
     pub fn config(&self) -> &ClickHouseConfig {
         &self.config
+    }
+
+    /// Clone the underlying ClickHouse client with a unique `query_id` and structured `log_comment`.
+    pub fn tagged_client(&self, tag: Option<&QueryTag>, default_category: &str) -> (Client, String) {
+        let query_id = match tag {
+            Some(t) => format!("fs-{}-{}", t.category, next_id("q")),
+            None => format!("fs-{default_category}-{}", next_id("q")),
+        };
+        let comment = match tag {
+            Some(t) => t.to_log_comment(),
+            None => QueryTag::new(default_category, "internal", "internal").to_log_comment(),
+        };
+        let client = self
+            .client
+            .clone()
+            .with_setting("query_id", &query_id)
+            .with_setting("log_comment", &comment);
+        (client, query_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_tag_serializes_valid_json_and_unique_ids() {
+        let id1 = next_id("req");
+        let id2 = next_id("req");
+        assert_ne!(id1, id2);
+        assert!(id1.starts_with("req-"));
+
+        let tag = QueryTag::new("tracks_regional_bin", &id1, "/api/v1/tracks/regional.bin")
+            .with_detail("r=50km,w=3600s");
+        let parsed: serde_json::Value = serde_json::from_str(&tag.to_log_comment()).unwrap();
+        assert_eq!(parsed["app"], "flightshadow");
+        assert_eq!(parsed["category"], "tracks_regional_bin");
+        assert_eq!(parsed["request_id"], id1);
+        assert_eq!(parsed["endpoint"], "/api/v1/tracks/regional.bin");
+        assert_eq!(parsed["detail"], "r=50km,w=3600s");
     }
 }

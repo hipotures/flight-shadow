@@ -224,6 +224,7 @@ async function loadRegionalTracks() {
       parseMs: ds.parseMs,
       payloadBytes: ds.payloadBytes,
       limitHit: ds.limitHit,
+      timing: ds.timing || null,
     };
 
     const spanSec = Math.max(1, (endMs - startMs) / 1000);

@@ -3,6 +3,30 @@
 const INT32_MIN = -2147483648;
 const INT16_MIN = -32768;
 
+/**
+ * Parse HTTP `Server-Timing` header (`db;dur=..., process;dur=..., serialize;dur=..., total;dur=...`)
+ * to distinguish ClickHouse DB time, backend processing, serialization, and network transfer.
+ */
+export function parseServerTiming(res, clientFetchMs) {
+  const raw = res.headers.get('server-timing') || '';
+  const out = { dbMs: null, processMs: null, serializeMs: null, serverTotalMs: null, networkMs: null };
+  for (const part of raw.split(',')) {
+    const m = part.trim().match(/^([a-z0-9_-]+)\s*;\s*dur=([0-9.]+)/i);
+    if (!m) continue;
+    const val = Number(m[2]);
+    if (m[1] === 'db') out.dbMs = val;
+    else if (m[1] === 'process') out.processMs = val;
+    else if (m[1] === 'serialize') out.serializeMs = val;
+    else if (m[1] === 'total') out.serverTotalMs = val;
+  }
+  if (out.serverTotalMs != null && Number.isFinite(clientFetchMs)) {
+    out.networkMs = Math.max(0, clientFetchMs - out.serverTotalMs);
+  }
+  out.requestId = res.headers.get('x-request-id') || null;
+  out.queryId = res.headers.get('x-clickhouse-query-id') || null;
+  return out;
+}
+
 export async function fetchAvailability(signal) {
   const res = await fetch('/api/v1/availability', { signal });
   if (!res.ok) throw new Error(`Availability failed: HTTP ${res.status}`);
@@ -27,11 +51,13 @@ export async function fetchSegmentDetail(segmentId, signal) {
   const res = await fetch(`/api/v1/segments/${encodeURIComponent(segmentId)}`, { signal });
   if (!res.ok) throw new Error(`Segment detail failed: HTTP ${res.status}`);
   const text = await res.text();
+  const latencyMs = performance.now() - t0;
   const data = JSON.parse(text);
   return {
     data,
-    latencyMs: performance.now() - t0,
+    latencyMs,
     payloadBytes: text.length,
+    timing: parseServerTiming(res, latencyMs),
   };
 }
 
@@ -64,6 +90,7 @@ export async function fetchRegionalTracksBin(params, signal) {
   }
   const arrayBuf = await res.arrayBuffer();
   const fetchMs = performance.now() - t0;
+  const timing = parseServerTiming(res, fetchMs);
 
   const tParse0 = performance.now();
   const decoded = decodeFsb1(arrayBuf);
@@ -74,6 +101,7 @@ export async function fetchRegionalTracksBin(params, signal) {
     payloadBytes: arrayBuf.byteLength,
     fetchMs,
     parseMs,
+    timing,
   };
 }
 

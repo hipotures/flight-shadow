@@ -3,12 +3,13 @@
 use crate::AppState;
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use fs_clickhouse::queries::RegionalQueryParams;
+use fs_clickhouse::{QueryTag, next_id};
 use fs_core::segmentation::{
     SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
 };
@@ -16,8 +17,13 @@ use laravel::http::middleware::TrustHosts;
 use laravel::prelude::{Application, Router as LaravelRouter};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Instant;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+
+const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+const HEADER_CH_QUERY_ID: HeaderName = HeaderName::from_static("x-clickhouse-query-id");
+const HEADER_SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
 
 pub struct ApiError(StatusCode, String);
 
@@ -43,7 +49,78 @@ fn internal_error(e: anyhow::Error) -> ApiError {
     )
 }
 
-type ApiResult = std::result::Result<Json<Value>, ApiError>;
+type ApiResponse = std::result::Result<Response, ApiError>;
+
+struct StageTimings {
+    db_ms: f64,
+    process_ms: f64,
+    serialize_ms: f64,
+    total_ms: f64,
+}
+
+impl StageTimings {
+    fn to_header_value(&self) -> HeaderValue {
+        let s = format!(
+            "db;dur={:.2}, process;dur={:.2}, serialize;dur={:.2}, total;dur={:.2}",
+            self.db_ms, self.process_ms, self.serialize_ms, self.total_ms
+        );
+        HeaderValue::from_str(&s).unwrap_or_else(|_| HeaderValue::from_static("total;dur=0"))
+    }
+}
+
+fn json_with_observability(
+    payload: Value,
+    request_id: &str,
+    query_ids: &[String],
+    t_start: Instant,
+    db_ms: f64,
+    process_ms: f64,
+) -> ApiResponse {
+    let t_ser = Instant::now();
+    let body = serde_json::to_vec(&payload).map_err(|e| internal_error(e.into()))?;
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+
+    let timings = StageTimings {
+        db_ms,
+        process_ms,
+        serialize_ms,
+        total_ms,
+    };
+
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response();
+    attach_observability_headers(&mut resp, request_id, query_ids, &timings);
+    Ok(resp)
+}
+
+fn attach_observability_headers(
+    resp: &mut Response,
+    request_id: &str,
+    query_ids: &[String],
+    timings: &StageTimings,
+) {
+    let headers = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(request_id) {
+        headers.insert(HEADER_REQUEST_ID, v);
+    }
+    let joined_qids = query_ids
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    if !joined_qids.is_empty()
+        && let Ok(v) = HeaderValue::from_str(&joined_qids)
+    {
+        headers.insert(HEADER_CH_QUERY_ID, v);
+    }
+    headers.insert(HEADER_SERVER_TIMING, timings.to_header_value());
+}
 
 /// Parse an RFC3339 UTC timestamp string or integer epoch milliseconds.
 fn parse_utc_ms(raw: &str) -> Option<i64> {
@@ -60,12 +137,29 @@ async fn health_live() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-async fn health_ready(State(app): State<AppState>) -> ApiResult {
-    let ver = app.store.server_version().await.map_err(internal_error)?;
-    Ok(Json(json!({
-        "status": "ok",
-        "clickhouse_version": ver,
-    })))
+async fn health_ready(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("health_ready", &req_id, "/health/ready");
+    let t_db = Instant::now();
+    let (ver, qid) = app
+        .store
+        .server_version_tagged(Some(&tag))
+        .await
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    json_with_observability(
+        json!({
+            "status": "ok",
+            "clickhouse_version": ver,
+        }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
 }
 
 #[derive(Deserialize)]
@@ -77,54 +171,99 @@ struct AirportSearchQuery {
 async fn search_airports(
     State(app): State<AppState>,
     Query(params): Query<AirportSearchQuery>,
-) -> ApiResult {
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
     let q = params.q.trim();
     if q.is_empty() {
         return Err(bad_request("query parameter 'q' must not be empty"));
     }
     let limit = params.limit.unwrap_or(20).clamp(1, 100);
-    let airports = app
+    let tag = QueryTag::new("airport_search", &req_id, "/api/v1/airports/search")
+        .with_detail(format!("limit={limit}"));
+
+    let t_db = Instant::now();
+    let (airports, qid) = app
         .store
-        .search_airports(q, limit)
+        .search_airports_tagged(q, limit, Some(&tag))
         .await
         .map_err(internal_error)?;
-    Ok(Json(json!({
-        "query": q,
-        "count": airports.len(),
-        "airports": airports,
-    })))
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    json_with_observability(
+        json!({
+            "query": q,
+            "count": airports.len(),
+            "airports": airports,
+        }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
 }
 
-async fn get_airport(State(app): State<AppState>, Path(code): Path<String>) -> ApiResult {
-    let Some((airport, runways)) = app
+async fn get_airport(State(app): State<AppState>, Path(code): Path<String>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("airport_detail", &req_id, "/api/v1/airports/{code}")
+        .with_detail(format!("code={}", code.trim().to_ascii_uppercase()));
+
+    let t_db = Instant::now();
+    let (found, qid) = app
         .store
-        .get_airport_by_code(&code)
+        .get_airport_by_code_tagged(&code, Some(&tag))
         .await
-        .map_err(internal_error)?
-    else {
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    let Some((airport, runways)) = found else {
         return Err(not_found(format!("airport '{code}' not found")));
     };
-    Ok(Json(json!({
-        "airport": airport,
-        "runways": runways,
-    })))
+    json_with_observability(
+        json!({
+            "airport": airport,
+            "runways": runways,
+        }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
 }
 
-async fn get_availability(State(app): State<AppState>) -> ApiResult {
-    let days = app
+async fn get_availability(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag_days = QueryTag::new("availability_days", &req_id, "/api/v1/availability");
+    let tag_man = QueryTag::new("availability_manifests", &req_id, "/api/v1/availability");
+
+    let t_db = Instant::now();
+    let (days, qid1) = app
         .store
-        .get_daily_availability()
+        .get_daily_availability_tagged(Some(&tag_days))
         .await
         .map_err(internal_error)?;
-    let manifests = app
+    let (manifests, qid2) = app
         .store
-        .list_completed_manifests()
+        .list_completed_manifests_tagged(Some(&tag_man))
         .await
         .map_err(internal_error)?;
-    Ok(Json(json!({
-        "days": days,
-        "manifests": manifests,
-    })))
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    json_with_observability(
+        json!({
+            "days": days,
+            "manifests": manifests,
+        }),
+        &req_id,
+        &[qid1, qid2],
+        t0,
+        db_ms,
+        0.0,
+    )
 }
 
 #[derive(Deserialize)]
@@ -148,11 +287,17 @@ struct ResolvedRegionalQuery {
     point_count: usize,
     limit_hit: bool,
     segments: Vec<TrajectorySegment>,
+    query_id: String,
+    db_ms: f64,
+    process_ms: f64,
 }
 
 async fn fetch_regional_segments(
     app: &AppState,
     q: &RegionalTracksQuery,
+    req_id: &str,
+    category: &str,
+    endpoint: &str,
 ) -> std::result::Result<ResolvedRegionalQuery, ApiError> {
     if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lon) {
         return Err(bad_request("lat must be in [-90, 90] and lon in [-180, 180]"));
@@ -180,6 +325,7 @@ async fn fetch_regional_segments(
 
     let max_points = q.max_points.unwrap_or(250_000).clamp(1, 1_000_000);
     let max_gap_sec = q.max_gap_sec.unwrap_or(900).clamp(30, 7200);
+    let window_sec = (end_ms - start_ms) / 1000;
 
     let params = RegionalQueryParams {
         center_lat: q.lat,
@@ -192,18 +338,25 @@ async fn fetch_regional_segments(
         max_points,
     };
 
-    let (points, limit_hit) = app
+    let tag = QueryTag::new(category, req_id, endpoint)
+        .with_detail(format!("r={:.0}km,w={}s,max={max_points}", q.radius_km, window_sec));
+
+    let t_db = Instant::now();
+    let (points, limit_hit, query_id) = app
         .store
-        .query_regional_points(&params)
+        .query_regional_points_tagged(&params, Some(&tag))
         .await
         .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
     let point_count = points.len();
 
+    let t_proc = Instant::now();
     let seg_cfg = SegmentationConfig {
         max_gap_seconds: max_gap_sec,
         ..SegmentationConfig::default()
     };
     let segments = segment_observations(points, seg_cfg, Some(start_ms), Some(end_ms));
+    let process_ms = t_proc.elapsed().as_secs_f64() * 1000.0;
 
     Ok(ResolvedRegionalQuery {
         start_ms,
@@ -213,32 +366,51 @@ async fn fetch_regional_segments(
         point_count,
         limit_hit,
         segments,
+        query_id,
+        db_ms,
+        process_ms,
     })
 }
 
 async fn query_regional_tracks(
     State(app): State<AppState>,
     Query(q): Query<RegionalTracksQuery>,
-) -> ApiResult {
-    let resolved = fetch_regional_segments(&app, &q).await?;
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let resolved = fetch_regional_segments(
+        &app,
+        &q,
+        &req_id,
+        "tracks_regional_json",
+        "/api/v1/tracks/regional",
+    )
+    .await?;
 
-    Ok(Json(json!({
-        "query": {
-            "lat": q.lat,
-            "lon": q.lon,
-            "radius_km": q.radius_km,
-            "start_ms": resolved.start_ms,
-            "end_ms": resolved.end_ms,
-            "min_alt_ft": q.min_alt_ft,
-            "max_alt_ft": q.max_alt_ft,
-            "max_points": resolved.max_points,
-            "max_gap_sec": resolved.max_gap_sec,
-        },
-        "point_count": resolved.point_count,
-        "segment_count": resolved.segments.len(),
-        "limit_hit": resolved.limit_hit,
-        "segments": resolved.segments,
-    })))
+    json_with_observability(
+        json!({
+            "query": {
+                "lat": q.lat,
+                "lon": q.lon,
+                "radius_km": q.radius_km,
+                "start_ms": resolved.start_ms,
+                "end_ms": resolved.end_ms,
+                "min_alt_ft": q.min_alt_ft,
+                "max_alt_ft": q.max_alt_ft,
+                "max_points": resolved.max_points,
+                "max_gap_sec": resolved.max_gap_sec,
+            },
+            "point_count": resolved.point_count,
+            "segment_count": resolved.segments.len(),
+            "limit_hit": resolved.limit_hit,
+            "segments": resolved.segments,
+        }),
+        &req_id,
+        &[resolved.query_id],
+        t0,
+        resolved.db_ms,
+        resolved.process_ms,
+    )
 }
 
 /// Compact binary regional tracks endpoint (`FSB1` little-endian format, 24 bytes/point)
@@ -246,9 +418,19 @@ async fn query_regional_tracks(
 async fn query_regional_tracks_bin(
     State(app): State<AppState>,
     Query(q): Query<RegionalTracksQuery>,
-) -> std::result::Result<Response, ApiError> {
-    let resolved = fetch_regional_segments(&app, &q).await?;
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let resolved = fetch_regional_segments(
+        &app,
+        &q,
+        &req_id,
+        "tracks_regional_bin",
+        "/api/v1/tracks/regional.bin",
+    )
+    .await?;
 
+    let t_ser = Instant::now();
     let mut seg_meta = Vec::with_capacity(resolved.segments.len());
     let mut offset: u32 = 0;
     for seg in &resolved.segments {
@@ -314,8 +496,17 @@ async fn query_regional_tracks_bin(
             buf.extend_from_slice(&0u16.to_le_bytes());
         }
     }
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    Ok((
+    let timings = StageTimings {
+        db_ms: resolved.db_ms,
+        process_ms: resolved.process_ms,
+        serialize_ms,
+        total_ms,
+    };
+
+    let mut resp = (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
@@ -323,7 +514,9 @@ async fn query_regional_tracks_bin(
         ],
         buf,
     )
-        .into_response())
+        .into_response();
+    attach_observability_headers(&mut resp, &req_id, &[resolved.query_id], &timings);
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -336,7 +529,10 @@ async fn get_segment_detail(
     State(app): State<AppState>,
     Path(segment_id): Path<String>,
     Query(q): Query<SegmentDetailQuery>,
-) -> ApiResult {
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+
     let Some((aircraft_id, anchor_ms)) = parse_segment_id(&segment_id) else {
         return Err(bad_request(
             "invalid segment_id format; expected '<aircraft_id>:<start_ms>'",
@@ -346,15 +542,18 @@ async fn get_segment_detail(
     let max_gap_sec = q.max_gap_sec.unwrap_or(900).clamp(30, 7200);
     let max_points = q.max_points.unwrap_or(100_000).clamp(1, 500_000);
 
-    // Query +/- 18 hours around the anchor timestamp to retrieve the full segment beyond any viewport.
     let window_start = anchor_ms.saturating_sub(18 * 3_600_000);
     let window_end = anchor_ms.saturating_add(18 * 3_600_000);
 
-    let (points, limit_hit) = app
+    let tag_pts = QueryTag::new("segment_points", &req_id, "/api/v1/segments/{segment_id}")
+        .with_detail(format!("icao={aircraft_id}"));
+    let t_db1 = Instant::now();
+    let (points, limit_hit, qid1) = app
         .store
-        .query_aircraft_points(&aircraft_id, window_start, window_end, max_points)
+        .query_aircraft_points_tagged(&aircraft_id, window_start, window_end, max_points, Some(&tag_pts))
         .await
         .map_err(internal_error)?;
+    let mut db_ms = t_db1.elapsed().as_secs_f64() * 1000.0;
 
     if points.is_empty() {
         return Err(not_found(format!(
@@ -362,31 +561,36 @@ async fn get_segment_detail(
         )));
     }
 
+    let t_proc = Instant::now();
     let seg_cfg = SegmentationConfig {
         max_gap_seconds: max_gap_sec,
         ..SegmentationConfig::default()
     };
     let segments = segment_observations(points, seg_cfg, Some(window_start), Some(window_end));
 
-    // Match the segment containing anchor_ms (or closest start_ms if re-segmented with a different gap).
     let matched = segments
         .into_iter()
         .find(|s| anchor_ms >= s.start_ms && anchor_ms <= s.end_ms)
         .ok_or_else(|| not_found(format!("segment '{segment_id}' not found")))?;
+    let process_ms = t_proc.elapsed().as_secs_f64() * 1000.0;
 
-    let metadata = app
+    let tag_meta = QueryTag::new("segment_aircraft_meta", &req_id, "/api/v1/segments/{segment_id}")
+        .with_detail(format!("icao={aircraft_id}"));
+    let tag_man = QueryTag::new("segment_manifests", &req_id, "/api/v1/segments/{segment_id}");
+
+    let t_db2 = Instant::now();
+    let (metadata, qid2) = app
         .store
-        .get_aircraft_metadata(&aircraft_id)
+        .get_aircraft_metadata_tagged(&aircraft_id, Some(&tag_meta))
         .await
         .map_err(internal_error)?;
-
-    // Check imported dataset boundaries from completed manifests (fast O(manifests) lookup)
-    // to disclose partial routes cleanly without scanning track_points.
-    let manifests = app
+    let (manifests, qid3) = app
         .store
-        .list_completed_manifests()
+        .list_completed_manifests_tagged(Some(&tag_man))
         .await
         .map_err(internal_error)?;
+    db_ms += t_db2.elapsed().as_secs_f64() * 1000.0;
+
     let dataset_min_ms = manifests.iter().filter_map(|m| m.min_observed_at).min();
     let dataset_max_ms = manifests.iter().filter_map(|m| m.max_observed_at).max();
     let boundary_margin_ms = max_gap_sec.saturating_mul(1000);
@@ -395,18 +599,25 @@ async fn get_segment_detail(
     let touches_dataset_end =
         dataset_max_ms.is_some_and(|max_ms| max_ms - matched.end_ms <= boundary_margin_ms);
 
-    Ok(Json(json!({
-        "requested_segment_id": segment_id,
-        "segment": matched,
-        "aircraft": metadata,
-        "coverage_disclosure": {
-            "touches_dataset_start": touches_dataset_start,
-            "touches_dataset_end": touches_dataset_end,
-            "dataset_min_observed_at_ms": dataset_min_ms,
-            "dataset_max_observed_at_ms": dataset_max_ms,
-            "limit_hit": limit_hit,
-        }
-    })))
+    json_with_observability(
+        json!({
+            "requested_segment_id": segment_id,
+            "segment": matched,
+            "aircraft": metadata,
+            "coverage_disclosure": {
+                "touches_dataset_start": touches_dataset_start,
+                "touches_dataset_end": touches_dataset_end,
+                "dataset_min_observed_at_ms": dataset_min_ms,
+                "dataset_max_observed_at_ms": dataset_max_ms,
+                "limit_hit": limit_hit,
+            }
+        }),
+        &req_id,
+        &[qid1, qid2, qid3],
+        t0,
+        db_ms,
+        process_ms,
+    )
 }
 
 pub async fn router(app: AppState) -> Result<Router> {
@@ -425,6 +636,11 @@ pub async fn router(app: AppState) -> Result<Router> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let web_dir = app.web_dir.clone();
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .expose_headers([HEADER_REQUEST_ID, HEADER_CH_QUERY_ID, HEADER_SERVER_TIMING]);
+
     let api = Router::new()
         .route_service("/", ServeFile::new(web_dir.join("index.html")))
         .nest_service("/static", ServeDir::new(web_dir.join("static")))
@@ -437,7 +653,7 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/tracks/regional", get(query_regional_tracks))
         .route("/api/v1/tracks/regional.bin", get(query_regional_tracks_bin))
         .route("/api/v1/segments/{segment_id}", get(get_segment_detail))
-        .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any))
+        .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             let headers = response.headers_mut();
             headers.insert(

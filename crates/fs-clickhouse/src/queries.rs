@@ -1,6 +1,6 @@
 //! Query and ingestion operations on `ClickHouseStore`.
 
-use crate::ClickHouseStore;
+use crate::{ClickHouseStore, QueryTag};
 use crate::rows::{
     AircraftMetadataRow, AirportRow, ImportManifestRow, QueryObservationRow, RunwayRow,
     TrackPointRow,
@@ -85,13 +85,17 @@ impl ClickHouseStore {
 
     /// Ping ClickHouse and return server version.
     pub async fn server_version(&self) -> Result<String> {
-        let v: String = self
-            .client
+        self.server_version_tagged(None).await.map(|(v, _)| v)
+    }
+
+    pub async fn server_version_tagged(&self, tag: Option<&QueryTag>) -> Result<(String, String)> {
+        let (client, qid) = self.tagged_client(tag, "health_ready");
+        let v: String = client
             .query("SELECT version()")
             .fetch_one()
             .await
             .context("query ClickHouse version")?;
-        Ok(v)
+        Ok((v, qid))
     }
 
     /// Check if an import with the exact `(import_id, checksum_sha256, parser_version)` already completed.
@@ -233,16 +237,27 @@ impl ClickHouseStore {
 
     /// Search airports by ICAO, IATA, ident, name, municipality, or keywords (diacritic-insensitive).
     pub async fn search_airports(&self, query: &str, limit: u32) -> Result<Vec<AirportRecord>> {
+        self.search_airports_tagged(query, limit, None)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    pub async fn search_airports_tagged(
+        &self,
+        query: &str,
+        limit: u32,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<AirportRecord>, String)> {
         let q = query.trim();
         if q.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), String::new()));
         }
         let limit = limit.clamp(1, 100);
         let q_upper = q.to_ascii_uppercase();
         let q_folded = format!("%{}%", fold_latin_query(q));
+        let (client, qid) = self.tagged_client(tag, "airport_search");
 
-        let rows = self
-            .client
+        let rows = client
             .query(
                 "SELECT ?fields FROM airports \
                  WHERE upper(ifNull(icao_code, '')) = ? \
@@ -275,7 +290,7 @@ impl ClickHouseStore {
             .await
             .context("search airports")?;
 
-        Ok(rows.into_iter().map(AirportRecord::from).collect())
+        Ok((rows.into_iter().map(AirportRecord::from).collect(), qid))
     }
 
     /// Fetch a single airport by ICAO/IATA/ident and its associated runways.
@@ -283,12 +298,22 @@ impl ClickHouseStore {
         &self,
         code: &str,
     ) -> Result<Option<(AirportRecord, Vec<RunwayRecord>)>> {
+        self.get_airport_by_code_tagged(code, None)
+            .await
+            .map(|(res, _)| res)
+    }
+
+    pub async fn get_airport_by_code_tagged(
+        &self,
+        code: &str,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Option<(AirportRecord, Vec<RunwayRecord>)>, String)> {
         let c = code.trim().to_ascii_uppercase();
         if c.is_empty() {
-            return Ok(None);
+            return Ok((None, String::new()));
         }
-        let airport = self
-            .client
+        let (client, qid) = self.tagged_client(tag, "airport_detail");
+        let airport = client
             .query(
                 "SELECT ?fields FROM airports \
                  WHERE upper(ifNull(icao_code, '')) = ? \
@@ -306,16 +331,29 @@ impl ClickHouseStore {
             .context("fetch airport by code")?;
 
         let Some(airport_row) = airport else {
-            return Ok(None);
+            return Ok((None, qid));
         };
-        let runways = self.get_runways_for_airport(airport_row.id).await?;
-        Ok(Some((AirportRecord::from(airport_row), runways)))
+        let rw_tag = tag.map(|t| {
+            QueryTag::new("airport_runways", &t.request_id, &t.endpoint).with_detail(&t.detail)
+        });
+        let runways = self
+            .get_runways_for_airport_tagged(airport_row.id, rw_tag.as_ref())
+            .await?;
+        Ok((Some((AirportRecord::from(airport_row), runways)), qid))
     }
 
     /// Fetch runways for a given OurAirports provider `airport_ref` ID.
     pub async fn get_runways_for_airport(&self, airport_id: i32) -> Result<Vec<RunwayRecord>> {
-        let rows = self
-            .client
+        self.get_runways_for_airport_tagged(airport_id, None).await
+    }
+
+    pub async fn get_runways_for_airport_tagged(
+        &self,
+        airport_id: i32,
+        tag: Option<&QueryTag>,
+    ) -> Result<Vec<RunwayRecord>> {
+        let (client, _qid) = self.tagged_client(tag, "airport_runways");
+        let rows = client
             .query("SELECT ?fields FROM runways WHERE airport_ref = ? ORDER BY id ASC")
             .bind(airport_id)
             .fetch_all::<RunwayRow>()
@@ -326,8 +364,17 @@ impl ClickHouseStore {
 
     /// Query per-UTC-day imported observation coverage.
     pub async fn get_daily_availability(&self) -> Result<Vec<DayCoverageRow>> {
-        let rows = self
-            .client
+        self.get_daily_availability_tagged(None)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    pub async fn get_daily_availability_tagged(
+        &self,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<DayCoverageRow>, String)> {
+        let (client, qid) = self.tagged_client(tag, "availability_days");
+        let rows = client
             .query(
                 "SELECT \
                     formatDateTime(toDate(observed_at, 'UTC'), '%Y-%m-%d') AS day_utc, \
@@ -342,13 +389,22 @@ impl ClickHouseStore {
             .fetch_all::<DayCoverageRow>()
             .await
             .context("query daily availability")?;
-        Ok(rows)
+        Ok((rows, qid))
     }
 
     /// List completed import manifests.
     pub async fn list_completed_manifests(&self) -> Result<Vec<ImportManifestRow>> {
-        let rows = self
-            .client
+        self.list_completed_manifests_tagged(None)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    pub async fn list_completed_manifests_tagged(
+        &self,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<ImportManifestRow>, String)> {
+        let (client, qid) = self.tagged_client(tag, "import_manifests");
+        let rows = client
             .query(
                 "SELECT ?fields FROM import_manifests \
                  WHERE status = 'completed' \
@@ -357,7 +413,7 @@ impl ClickHouseStore {
             .fetch_all::<ImportManifestRow>()
             .await
             .context("list completed manifests")?;
-        Ok(rows)
+        Ok((rows, qid))
     }
 
     /// Query regional observations within a circle and half-open UTC interval `[start_ms, end_ms)`.
@@ -368,6 +424,16 @@ impl ClickHouseStore {
         &self,
         params: &RegionalQueryParams,
     ) -> Result<(Vec<ObservationPoint>, bool)> {
+        self.query_regional_points_tagged(params, None)
+            .await
+            .map(|(pts, hit, _)| (pts, hit))
+    }
+
+    pub async fn query_regional_points_tagged(
+        &self,
+        params: &RegionalQueryParams,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<ObservationPoint>, bool, String)> {
         let h3_cells = h3_cells_covering_radius(
             params.center_lat,
             params.center_lon,
@@ -375,7 +441,7 @@ impl ClickHouseStore {
             Resolution::Four,
         );
         if h3_cells.is_empty() {
-            return Ok((Vec::new(), false));
+            return Ok((Vec::new(), false, String::new()));
         }
 
         let radius_m = params.radius_km * 1000.0;
@@ -408,8 +474,8 @@ impl ClickHouseStore {
         }
         sql.push_str(" ORDER BY aircraft_id ASC, observed_at ASC LIMIT ?");
 
-        let mut q = self
-            .client
+        let (client, qid) = self.tagged_client(tag, "tracks_regional");
+        let mut q = client
             .query(&sql)
             .bind(params.start_ms)
             .bind(params.end_ms)
@@ -434,7 +500,11 @@ impl ClickHouseStore {
         if limit_hit {
             rows.truncate(params.max_points as usize);
         }
-        Ok((rows.into_iter().map(ObservationPoint::from).collect(), limit_hit))
+        Ok((
+            rows.into_iter().map(ObservationPoint::from).collect(),
+            limit_hit,
+            qid,
+        ))
     }
 
     /// Query all observations for a single aircraft within a half-open UTC interval `[start_ms, end_ms)`.
@@ -445,9 +515,22 @@ impl ClickHouseStore {
         end_ms: i64,
         max_points: u64,
     ) -> Result<(Vec<ObservationPoint>, bool)> {
+        self.query_aircraft_points_tagged(aircraft_id, start_ms, end_ms, max_points, None)
+            .await
+            .map(|(pts, hit, _)| (pts, hit))
+    }
+
+    pub async fn query_aircraft_points_tagged(
+        &self,
+        aircraft_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+        max_points: u64,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Vec<ObservationPoint>, bool, String)> {
         let fetch_limit = max_points.saturating_add(1);
-        let mut rows = self
-            .client
+        let (client, qid) = self.tagged_client(tag, "segment_points");
+        let mut rows = client
             .query(
                 "SELECT \
                     toInt64(toUnixTimestamp64Milli(observed_at)) AS observed_at_ms, \
@@ -474,7 +557,11 @@ impl ClickHouseStore {
         if limit_hit {
             rows.truncate(max_points as usize);
         }
-        Ok((rows.into_iter().map(ObservationPoint::from).collect(), limit_hit))
+        Ok((
+            rows.into_iter().map(ObservationPoint::from).collect(),
+            limit_hit,
+            qid,
+        ))
     }
 
     /// Fetch latest aircraft metadata for an `aircraft_id`, if available.
@@ -482,8 +569,18 @@ impl ClickHouseStore {
         &self,
         aircraft_id: &str,
     ) -> Result<Option<AircraftMetadataRow>> {
-        let row = self
-            .client
+        self.get_aircraft_metadata_tagged(aircraft_id, None)
+            .await
+            .map(|(row, _)| row)
+    }
+
+    pub async fn get_aircraft_metadata_tagged(
+        &self,
+        aircraft_id: &str,
+        tag: Option<&QueryTag>,
+    ) -> Result<(Option<AircraftMetadataRow>, String)> {
+        let (client, qid) = self.tagged_client(tag, "segment_aircraft_meta");
+        let row = client
             .query(
                 "SELECT ?fields FROM aircraft_metadata \
                  WHERE aircraft_id = ? \
@@ -493,7 +590,7 @@ impl ClickHouseStore {
             .fetch_optional::<AircraftMetadataRow>()
             .await
             .context("fetch aircraft metadata")?;
-        Ok(row)
+        Ok((row, qid))
     }
 
     /// Query storage stats for a given table in the configured database.

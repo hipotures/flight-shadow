@@ -60,6 +60,7 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [Technology stack and reference projects](docs/technology.md)
 - [Development roadmap and first benchmark](docs/roadmap.md)
 - [M0 & M1 benchmarks and schema decisions](docs/benchmarks.md)
+- [ClickHouse query observability and profiling baseline](docs/clickhouse-observability.md)
 - [M2 desktop visualization validation and screenshots](docs/m2-validation.md)
 - [M3 Meta Quest 3 WebXR integration and acceptance checklist](docs/vr-quest3.md)
 - [M3.1 physical Quest 3 feedback, root-cause analysis, and visual styles](docs/m3.1-headset-feedback.md)

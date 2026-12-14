@@ -1,0 +1,22 @@
+<!-- Reference ClickHouse user profile settings for FlightShadow observability.
+     Place inside <profiles><default> (or under users.d/observability.xml).
+     No credentials are stored in this file. -->
+<clickhouse>
+    <profiles>
+        <default>
+            <!-- Always-on lightweight query observability (captures even fast queries) -->
+            <log_queries>1</log_queries>
+            <log_queries_probability>1</log_queries_probability>
+            <log_queries_min_query_duration_ms>0</log_queries_min_query_duration_ms>
+            <log_profile_events>1</log_profile_events>
+            <log_query_settings>1</log_query_settings>
+
+            <!-- Expensive thread-level and sampling profilers disabled globally;
+                 enable per-query via SETTINGS for targeted investigations -->
+            <log_query_threads>0</log_query_threads>
+            <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+            <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+            <memory_profiler_step>0</memory_profiler_step>
+        </default>
+    </profiles>
+</clickhouse>
