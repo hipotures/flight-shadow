@@ -37,7 +37,7 @@ python3 scripts/benchmark.py run --base-url https://flightshadow.homestack.app -
 
 ```bash
 python3 scripts/benchmark.py compare \
-  reports/benchmarks/20261214T195740Z-42b45cf \
+  reports/benchmarks/20261214T200756Z-39916ac \
   reports/benchmarks/<new-run-id> \
   --max-p95-regression-pct 25 \
   --max-mem-regression-pct 30
@@ -99,9 +99,10 @@ Preserved strictly as a historical observational snapshot (not directly comparab
 - Individual aircraft lookups: `p50 36 ms`, `p95 73 ms`, `~1.77M` rows read per `~3,500` returned rows.
 - Daily availability: `p50 6 ms`, `p95 12 ms`.
 
-### First Official Controlled Benchmark Reports (Dec 14, 2026 — 680.6M Rows, Post-M4 Optimization)
+### First Official Controlled Benchmark Reports (Dec 14, 2026 — 680.6M Rows, Clean Build `39916ac`)
 
-- **Fixed Full (`reports/benchmarks/20261214T195740Z-42b45cf`)**: `108` HTTP requests (`0` errors), `114/114` ClickHouse queries correlated (`0` missing). HTTP `p50 = 11.84 ms`, `p95 = 205.14 ms`. ClickHouse `tracks_regional_bin`: **`p50 = 10.0 ms`, `p95 = 112.75 ms`, max peak memory `23.76 MiB`**.
-- **Scaling (`reports/benchmarks/20261214T195759Z-42b45cf`)**: `114` HTTP requests (`0` errors), `120/120` ClickHouse queries correlated (`0` missing). HTTP `p50 = 12.66 ms`, `p95 = 285.30 ms` including full 7-day `EPKK/EGLL/KJFK` M4 flow queries.
+- **Fixed Full (`reports/benchmarks/20261214T200756Z-39916ac`)**: `108` HTTP requests (`0` errors), `114/114` ClickHouse queries correlated (`0` missing). HTTP `p50 = 12.06 ms`, `p95 = 223.95 ms`. Server build verified via `/health/ready`: `build_commit = 39916ac`, `build_dirty = false`.
+- **Scaling (`reports/benchmarks/20261214T200805Z-39916ac`)**: `114` HTTP requests (`0` errors), `120/120` ClickHouse queries correlated (`0` missing). HTTP `p50 = 12.13 ms`, `p95 = 308.67 ms` including full 7-day `EPKK/EGLL/KJFK` M4 flow queries.
+- **Direct ClickHouse filtering:** Every benchmark request propagates `X-Benchmark-Run` and `X-Benchmark-Scenario` into `system.query_log.log_comment` (`benchmark_run` and `benchmark_scenario`), queryable directly via [scripts/sql/06_benchmark_run_queries.sql](../scripts/sql/06_benchmark_run_queries.sql).
 
-Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_benchmark.py -v` (`5/5` passing).
+Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_benchmark.py -v` (`6/6` passing).

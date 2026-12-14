@@ -230,7 +230,7 @@ Evaluated and implemented on ClickHouse `26.11.19.9` against the live 7-day (`20
 - **Implemented fix (`crates/fs-clickhouse/src/queries.rs`):** Removed the redundant ClickHouse `ORDER BY aircraft_id ASC, observed_at ASC` because `fs_core::segmentation::segment_observations()` already groups and sorts by `(aircraft_id, observed_at)` in Rust.
 - **Measured impact:**
   - `EGLL 50 km 24h` isolated warm test (`FORMAT Null`): CH exec `50 ms → 33 ms` (`-34%`), CPU `140.6 ms → 81.8 ms` (`-42%`), peak memory **`94.18 MiB → 12.41 MiB` (`7.6×` lower)**.
-  - Full 8-airport controlled benchmark (`reports/benchmarks/20261214T195740Z-42b45cf`, `56` `tracks_regional_bin` queries across `680.6M` rows): **`p50 = 10.0 ms`**, **`p95 = 112.75 ms`** (target `< 200 ms`), **max peak memory `23.76 MiB`** (down from `542 MiB`).
+  - Full 8-airport controlled benchmark (`reports/benchmarks/20261214T200756Z-39916ac`, `56` `tracks_regional_bin` queries across `680.6M` rows): **`p50 = 10.0 ms`**, **`p95 = 112.75 ms`** (target `< 200 ms`), **max peak memory `23.76 MiB`** (down from `542 MiB`).
 
 ### B. Individual Aircraft Lookup (P1) — `_part_offset` Lightweight Projection
 
