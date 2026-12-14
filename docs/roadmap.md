@@ -1,0 +1,98 @@
+# Development roadmap
+
+All milestones are planned. Complete them in order where practical; do not treat this list as a release commitment.
+
+## M0 — One-day global data experiment
+
+- [ ] Select one complete available UTC day of ADSB.lol historical data.
+- [ ] Inspect archive layout, compression, trace format, timestamp semantics, units and licensing.
+- [ ] Set up a local ClickHouse instance with a recorded version and storage configuration.
+- [ ] Implement a streaming or bounded-memory importer with small deterministic test fixtures.
+- [ ] Import the selected global dataset; report accepted, rejected and duplicate observations.
+- [ ] Rerun the same input and verify idempotency.
+- [ ] Record compressed storage, elapsed time, throughput and peak temporary disk usage.
+- [ ] Import airport reference data and test lookup by code and name.
+
+Acceptance: a reproducible, validated import with known data coverage and measured storage usage. No multi-year download yet.
+
+## M1 — Spatial and temporal query layer
+
+- [ ] Evaluate candidate sort keys and codecs on the same dataset.
+- [ ] Implement available-date lookup and airport search.
+- [ ] Query regional observations by time, radius and optional altitude.
+- [ ] Group observations into defensible trajectory segments.
+- [ ] Retrieve one segment beyond the current viewport.
+- [ ] Document query limits, ordering and gap semantics.
+
+Acceptance: representative queries return correctly grouped and time-ordered observations with measured latency and read volume.
+
+## M2 — Desktop visualization prototype
+
+- [ ] Convert geographic coordinates to a local 3D frame.
+- [ ] Render airport anchors and abstract aircraft paths.
+- [ ] Select a date and move, widen or narrow a time interval.
+- [ ] Support replay, pause, independent playback speed and fading exposure.
+- [ ] Select a trajectory and change spatial scale.
+- [ ] Compare a regional airport and a busy international hub.
+
+Acceptance: a recognizable airport fountain effect, with readable geometry at different exposure durations. No realistic aircraft models required.
+
+## M3 — VR interaction
+
+- [ ] Select target headset/runtime and rendering technology.
+- [ ] Implement airport teleportation, free observation and scale controls.
+- [ ] Map interval movement and resizing to controllers.
+- [ ] Verify selection, replay and comfortable performance on the chosen headset.
+
+## M4 — Multiresolution flow and larger archives
+
+- [ ] Compare simplified trajectories, directional flow cells and density volumes.
+- [ ] Implement adaptive detail levels and transitions.
+- [ ] Benchmark one week, then one month, before committing to a year or more.
+- [ ] Evaluate storage and ingestion capacity against available SSD space.
+- [ ] Consider additional data sources or live traffic only after historical workflow is stable.
+
+## First benchmark protocol
+
+Use the same imported UTC day and document source release, checksums if available, ClickHouse version, CPU, RAM, SSD, configuration, compression codecs, sort keys and whether query caches are warm.
+
+Record:
+
+- Downloaded bytes, parsed observations, accepted/rejected/duplicate counts and timestamp coverage.
+- Import wall time, rows per second, peak memory and peak temporary disk usage.
+- Compressed and uncompressed bytes, bytes per row and active part count after normal merges settle.
+- Query wall time, rows/bytes read, returned rows and peak memory.
+- Several repeated runs per query; report median and range, distinguishing cold and warm runs.
+
+Suggested workload:
+
+| Case | Location / scope | Window |
+| --- | --- | --- |
+| Regional short | EPKK, 25 km radius | 15 min |
+| Regional replay | EPKK, 50 km radius | 1 hour |
+| Regional overview | EPKK, 100 km radius | 24 hours |
+| Busy hub | EGLL or another well-covered major airport, 50 km radius | 1 hour and 24 hours |
+| Segment lookup | One known aircraft segment | All available points |
+
+Use the same chosen time ranges for schema comparisons. Include a correctness check for each query, not only timing.
+
+A basic storage inspection query once the proposed table exists:
+
+```sql
+SELECT
+    sum(rows) AS total_rows,
+    sum(bytes_on_disk) AS bytes_on_disk,
+    sum(data_compressed_bytes) AS compressed_bytes,
+    sum(data_uncompressed_bytes) AS uncompressed_bytes,
+    round(sum(bytes_on_disk) / nullIf(sum(rows), 0), 2) AS bytes_per_row
+FROM system.parts
+WHERE database = 'flightshadow'
+  AND table = 'track_points'
+  AND active;
+```
+
+The proposed database and table names are illustrative until the first schema is implemented. Estimate annual storage from measured daily values, accounting for seasonal variation, indexes, projections and merge headroom. Do not assume that a 2 TB SSD can hold a full year or multiple years before these measurements.
+
+## Open decisions
+
+Implementation language, importer format contract, physical schema, flight segmentation heuristics, geographic indexing, API serialization, rendering stack, headset/runtime, time-zone presentation and final visual identity remain open. Document decisions as evidence becomes available.
