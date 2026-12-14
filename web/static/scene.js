@@ -5,6 +5,11 @@
 // and world-space selected-flight callout sprite.
 
 import { FEET_TO_METERS, LocalEnuFrame } from './geo.js';
+import {
+  buildParallelTransportFrames,
+  computeStabilizedHeading,
+  hasRenderableAltitude,
+} from './track-math.js';
 import { formatRadius } from './units.js';
 import {
   HEAD_FRAGMENT_SHADER,
@@ -27,17 +32,16 @@ const CORNER_TEMPLATE = [
   [0.35, 0.5],
 ];
 
-function makeLabelSprite(THREE, text, subtext, opts = {}) {
-  const canvas = document.createElement('canvas');
-  canvas.width = opts.width || 384;
-  canvas.height = opts.height || 112;
+const LABEL_PREFS_STORAGE_KEY = 'fs.labels.v1';
+
+function paintLabelCanvas(canvas, text, subtext, opts = {}) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (opts.pill) {
     ctx.fillStyle = opts.bg || 'rgba(7, 12, 22, 0.88)';
     ctx.strokeStyle = opts.border || 'rgba(251, 191, 36, 0.85)';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = opts.borderWidth || 3;
     const r = 12;
     const w = canvas.width - 8;
     const h = canvas.height - 8;
@@ -63,6 +67,48 @@ function makeLabelSprite(THREE, text, subtext, opts = {}) {
     ctx.fillStyle = opts.subColor || '#cbd5e1';
     ctx.fillText(subtext, canvas.width / 2, canvas.height * 0.72);
   }
+}
+
+/**
+ * Observer-position-oriented plane billboard (replaces camera-quaternion THREE.Sprite
+ * for airport/aircraft labels so turning the headset never causes peripheral rotation
+ * or stereo eye mismatch).
+ */
+function makeLabelBillboard(THREE, text, subtext, opts = {}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = opts.width || 384;
+  canvas.height = opts.height || 112;
+  paintLabelCanvas(canvas, text, subtext, opts);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: opts.depthTest ?? true,
+    toneMapped: false,
+  });
+  const aspect = canvas.width / canvas.height;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1 / aspect), mat);
+  mesh.userData._canvas = canvas;
+  mesh.userData._tex = tex;
+  mesh.userData._aspect = aspect;
+  mesh.userData._labelCategory = opts.category || 'airports';
+  mesh.userData._angularSize = opts.angularSize || 0.042;
+  mesh.userData._minWorldM = opts.minWorldM || 0.055;
+  mesh.userData._maxWorldM = opts.maxWorldM || 0.24;
+  mesh.userData._desktopScaleKm = opts.desktopScaleKm || 6.0;
+  return mesh;
+}
+
+function makeLabelSprite(THREE, text, subtext, opts = {}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = opts.width || 384;
+  canvas.height = opts.height || 112;
+  paintLabelCanvas(canvas, text, subtext, opts);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -115,7 +161,14 @@ export class FlightShadowScene {
     // Current state
     this.frame = null; // LocalEnuFrame
     this.dataset = null;
-    this.nearbyMarkers = []; // [{ item, localPos: [x,y,z], labelSprite, isLarge, isMajor }]
+    this.pointAltValid = null; // Uint8Array: 1 if valid 3D altitude or on_ground, 0 if missing airborne alt
+    this.nearbyMarkers = []; // [{ item, code, localPos, labelMesh, isLarge, isMajor }]
+    this.hoveredAirportCode = null;
+    this.selectedAirportCode = null;
+    this.airportHoverRing = null;
+    this.airportSelectRing = null;
+    this.contextLabels = []; // anchor + north billboards
+    this.runwayLabels = [];  // runway designator sprites (preserved sizing)
     // Float32Array [eastKm, altAboveSurfaceKm, southKm, surfaceCurvatureYKm] per point
     this.sceneCoords = null;
     this.trailMesh = null;
@@ -123,6 +176,15 @@ export class FlightShadowScene {
     this.selectedSegIdx = -1;
     this.selectionSprite = null;
     this.lastSelectedWorldPos = new this.THREE.Vector3();
+
+    // Label visibility preferences (persisted)
+    this.labelSettings = {
+      global: true,
+      airports: true,
+      aircraft: true,
+      runways: true,
+    };
+    this._loadLabelSettings();
 
     // Render parameters
     this.verticalScale = 2.5;
@@ -132,7 +194,7 @@ export class FlightShadowScene {
     this.staticMode = false;
     this.intensity = 1.15;
     this.colorMode = 0; // 0 = flow, 1 = altitude, 2 = age
-    this.trailStyle = 'ribbons'; // 'lines' | 'ribbons' | 'streams' | 'tubes'
+    this.trailStyle = 'ribbons'; // User's requested style — NEVER overwritten by Auto quality!
     this.effectiveTrailStyle = 'ribbons';
     this.trailWidthKm = 0.34;
     this.unitProfile = 'metric';
@@ -140,10 +202,22 @@ export class FlightShadowScene {
     this.contextVisible = true;
     this.qualityPreset = 'auto';
     this.vertexStride = 1;
+    this.adaptiveReduced = false;
+    this.adaptiveReason = '';
+    this.adaptiveStyleLevel = 0; // 0 = requested, 1 = step down tubes->ribbons, 2 = step down -> lines
     this.adaptiveLowCount = 0;
     this.adaptiveHighCount = 0;
+    this.adaptiveCooldownUntilMs = 0;
+    this.adaptiveTransitions = [];
+    this.geometryRebuildCount = 0;
     this.animTimeSec = 0;
-    this.lastBuildStats = { vertexCount: 0, gpuBytes: 0, buildMs: 0, style: 'ribbons' };
+    this.lastBuildStats = { vertexCount: 0, indexCount: 0, gpuBytes: 0, buildMs: 0, style: 'ribbons' };
+    this._tmpHeadWorld = new this.THREE.Vector3();
+    this._tmpObjWorld = new this.THREE.Vector3();
+    this._tmpParentQuat = new this.THREE.Quaternion();
+    this._tmpWorldQuat = new this.THREE.Quaternion();
+    this._tmpEuler = new this.THREE.Euler(0, 0, 0, 'YXZ');
+    this._tmpDir = [0, 0, -1];
 
     // Desktop orbit camera state
     this.orbitTarget = new this.THREE.Vector3(0, 1.5, 0);
@@ -331,12 +405,75 @@ export class FlightShadowScene {
     }
   }
 
+  _loadLabelSettings() {
+    try {
+      const raw = localStorage.getItem(LABEL_PREFS_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (typeof saved.global === 'boolean') this.labelSettings.global = saved.global;
+      if (typeof saved.airports === 'boolean') this.labelSettings.airports = saved.airports;
+      if (typeof saved.aircraft === 'boolean') this.labelSettings.aircraft = saved.aircraft;
+      if (typeof saved.runways === 'boolean') this.labelSettings.runways = saved.runways;
+    } catch (_) {}
+  }
+
+  _saveLabelSettings() {
+    try {
+      localStorage.setItem(LABEL_PREFS_STORAGE_KEY, JSON.stringify(this.labelSettings));
+    } catch (_) {}
+  }
+
+  setLabelSettings(partial) {
+    Object.assign(this.labelSettings, partial);
+    this._saveLabelSettings();
+    this._applyLabelVisibility();
+  }
+
+  toggleGlobalLabels() {
+    this.labelSettings.global = !this.labelSettings.global;
+    this._saveLabelSettings();
+    this._applyLabelVisibility();
+    return this.labelSettings.global;
+  }
+
+  toggleLabelCategory(cat) {
+    if (cat in this.labelSettings) {
+      this.labelSettings[cat] = !this.labelSettings[cat];
+      this._saveLabelSettings();
+      this._applyLabelVisibility();
+    }
+  }
+
+  _applyLabelVisibility() {
+    const g = this.labelSettings.global;
+    const showAp = g && this.labelSettings.airports;
+    const showAc = g && this.labelSettings.aircraft;
+    const showRw = g && this.labelSettings.runways;
+
+    for (const lbl of this.contextLabels) {
+      lbl.visible = this.contextVisible && showAp;
+    }
+    for (const rwLbl of this.runwayLabels) {
+      rwLbl.visible = showRw;
+    }
+    if (this.selectionSprite) {
+      this.selectionSprite.visible = showAc;
+    }
+    this._updateNearbyLabelVisibility();
+  }
+
   setTrailStyle(style) {
     const valid = ['lines', 'ribbons', 'streams', 'tubes'];
     if (!valid.includes(style)) return this.lastBuildStats;
     const prevEffective = this.effectiveTrailStyle;
     this.trailStyle = style;
+    // User explicitly changed style -> reset adaptive style step-down and grant grace cooldown
+    this.adaptiveStyleLevel = 0;
+    this.adaptiveLowCount = 0;
+    this.adaptiveHighCount = 0;
+    this.adaptiveCooldownUntilMs = performance.now() + 3000;
     const nextEffective = this._resolveEffectiveTrailStyle();
+    this._syncAdaptiveFlags(nextEffective);
 
     // Switching between ribbons <-> streams only toggles a shader uniform (zero rebuild!)
     if (
@@ -358,15 +495,40 @@ export class FlightShadowScene {
   }
 
   _resolveEffectiveTrailStyle() {
+    if (this.qualityPreset === 'high') {
+      return this.trailStyle;
+    }
     if (this.qualityPreset === 'performance' && this.dataset && this.dataset.pointCount > 300000) {
       return 'lines';
     }
+    if (this.qualityPreset === 'auto' && this.adaptiveStyleLevel > 0) {
+      if (this.trailStyle === 'tubes') {
+        return this.adaptiveStyleLevel === 1 ? 'ribbons' : 'lines';
+      }
+      if (this.trailStyle === 'ribbons' || this.trailStyle === 'streams') {
+        return 'lines';
+      }
+    }
     return this.trailStyle;
+  }
+
+  _syncAdaptiveFlags(effectiveStyle) {
+    const styleReduced = effectiveStyle !== this.trailStyle;
+    const strideReduced = this.qualityPreset === 'auto' && this.vertexStride > 1;
+    this.adaptiveReduced = styleReduced || strideReduced;
+    if (styleReduced) {
+      this.adaptiveReason = `style ${this.trailStyle}→${effectiveStyle}`;
+    } else if (strideReduced) {
+      this.adaptiveReason = `stride ${this.vertexStride}×`;
+    } else {
+      this.adaptiveReason = '';
+    }
   }
 
   setContextVisible(vis) {
     this.contextVisible = !!vis;
     this.contextGroup.visible = this.contextVisible;
+    this._applyLabelVisibility();
   }
 
   setUnitProfile(profile) {
@@ -444,6 +606,8 @@ export class FlightShadowScene {
 
     const altM = (airport.elevation_ft ?? 0) * FEET_TO_METERS;
     this.frame = new LocalEnuFrame(airport.latitude_deg, airport.longitude_deg, altM);
+    this.contextLabels = [];
+    this.runwayLabels = [];
     const maxR = Math.max(radiusKm, 50);
     const tmpA = [0, 0, 0];
     const tmpB = [0, 0, 0];
@@ -583,9 +747,9 @@ export class FlightShadowScene {
       )
     );
 
-    // 3. North (N) orientation marker & Airport Name / ICAO label on the curved ground surface
+    // 3. North (N) orientation marker & Airport Name / ICAO label (observer-position billboards, decoupled from radius)
     this.frame.offsetToCurvedSurfaceKm(0, maxR * 1.03, tmpA);
-    const northSprite = makeLabelSprite(THREE, 'N', formatRadius(maxR, this.unitProfile), {
+    const northLabel = makeLabelBillboard(THREE, 'N', formatRadius(maxR, this.unitProfile), {
       width: 192,
       height: 88,
       fontSize: 38,
@@ -594,13 +758,18 @@ export class FlightShadowScene {
       subColor: '#94a3b8',
       pill: true,
       border: 'rgba(56, 189, 248, 0.7)',
+      category: 'airports',
+      angularSize: 0.048,
+      minWorldM: 0.06,
+      maxWorldM: 0.22,
+      desktopScaleKm: Math.min(22, maxR * 0.09),
     });
-    northSprite.position.set(tmpA[0], tmpA[1] + 0.8, tmpA[2]);
-    northSprite.scale.set(maxR * 0.13, maxR * 0.06, 1);
-    this.contextGroup.add(northSprite);
+    northLabel.position.set(tmpA[0], tmpA[1] + 0.8, tmpA[2]);
+    this.contextGroup.add(northLabel);
+    this.contextLabels.push(northLabel);
 
     const icao = airport.icao_code || airport.ident;
-    const apSprite = makeLabelSprite(THREE, icao, airport.name.slice(0, 26), {
+    const apLabel = makeLabelBillboard(THREE, icao, airport.name.slice(0, 26), {
       width: 440,
       height: 100,
       fontSize: 32,
@@ -609,10 +778,15 @@ export class FlightShadowScene {
       subColor: '#cbd5e1',
       pill: true,
       border: 'rgba(251, 191, 36, 0.55)',
+      category: 'airports',
+      angularSize: 0.062,
+      minWorldM: 0.09,
+      maxWorldM: 0.28,
+      desktopScaleKm: Math.min(24, maxR * 0.12),
     });
-    apSprite.position.set(0, 0.65, 5.8);
-    apSprite.scale.set(maxR * 0.20, maxR * 0.045, 1);
-    this.contextGroup.add(apSprite);
+    apLabel.position.set(0, 0.75, 4.2);
+    this.contextGroup.add(apLabel);
+    this.contextLabels.push(apLabel);
 
     this.contextGroup.visible = this.contextVisible;
 
@@ -666,7 +840,7 @@ export class FlightShadowScene {
           tmpB[0] - px, y1, tmpB[2] - pz
         );
 
-        // Runway end identifier sprites (only for paved/named major runways)
+        // Runway end identifier sprites (preserved exact sizing & behavior per physical Quest 3 feedback)
         if (rw.le_ident && rw.he_ident && !rw.closed) {
           const leSp = makeLabelSprite(THREE, rw.le_ident, '', {
             width: 128,
@@ -677,6 +851,7 @@ export class FlightShadowScene {
           leSp.position.set(tmpA[0] - (dx / len) * 0.65, y0 + 0.25, tmpA[2] - (dz / len) * 0.65);
           leSp.scale.set(1.6, 0.8, 1);
           this.runwayGroup.add(leSp);
+          this.runwayLabels.push(leSp);
 
           const heSp = makeLabelSprite(THREE, rw.he_ident, '', {
             width: 128,
@@ -687,6 +862,7 @@ export class FlightShadowScene {
           heSp.position.set(tmpB[0] + (dx / len) * 0.65, y1 + 0.25, tmpB[2] + (dz / len) * 0.65);
           heSp.scale.set(1.6, 0.8, 1);
           this.runwayGroup.add(heSp);
+          this.runwayLabels.push(heSp);
         }
       }
     }
@@ -789,11 +965,11 @@ export class FlightShadowScene {
         }
       }
 
-      // Create ICAO label sprite for major airports (and closest small airports)
-      let labelSprite = null;
+      // Create observer-position-oriented ICAO label billboard (decoupled from geographic radius/scale)
+      let labelMesh = null;
       if (isMajor || item.distance_km <= Math.min(radiusKm * 0.45, 45)) {
         const sub = isLarge && ap.iata_code ? ap.iata_code : '';
-        labelSprite = makeLabelSprite(THREE, code, sub, {
+        labelMesh = makeLabelBillboard(THREE, code, sub, {
           width: 176,
           height: 68,
           fontSize: isLarge ? 32 : 26,
@@ -801,24 +977,52 @@ export class FlightShadowScene {
           color: isLarge ? '#fde68a' : isMedium ? '#7dd3fc' : '#94a3b8',
           subColor: '#cbd5e1',
           pill: isMajor,
-          bg: 'rgba(7, 12, 22, 0.78)',
+          bg: 'rgba(7, 12, 22, 0.82)',
           border: isLarge ? 'rgba(251, 191, 36, 0.65)' : 'rgba(56, 189, 248, 0.45)',
+          category: 'airports',
+          angularSize: isLarge ? 0.044 : 0.036,
+          minWorldM: isLarge ? 0.055 : 0.045,
+          maxWorldM: isLarge ? 0.20 : 0.16,
+          desktopScaleKm: Math.max(2.4, Math.min(18.0, radiusKm * (isLarge ? 0.065 : 0.05))),
         });
-        labelSprite.position.set(x, y + h + stemScale * 0.55, z);
-        const s = Math.max(2.6, Math.min(28.0, radiusKm * (isLarge ? 0.095 : 0.075)));
-        labelSprite.scale.set(s, s * 0.39, 1);
-        this.nearbyGroup.add(labelSprite);
+        labelMesh.position.set(x, y + h + stemScale * 0.55, z);
+        labelMesh.userData._airportCode = code;
+        labelMesh.userData._labelMeta = { code, sub, isLarge, isMedium, isMajor };
+        this.nearbyGroup.add(labelMesh);
       }
 
       this.nearbyMarkers.push({
         item,
         code,
         localPos: [x, y + h * 0.5, z],
-        labelSprite,
+        basePos: [x, y + 0.08, z],
+        labelSprite: labelMesh,
+        labelMesh,
         isLarge,
         isMajor,
       });
     }
+
+    // Hover & Persistent Selection 3D highlight rings on curved ground
+    const makeHighlightRing = (colorHex, innerR, outerR) => {
+      const rg = new THREE.RingGeometry(innerR, outerR, 32);
+      rg.rotateX(-Math.PI / 2);
+      const rm = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(rg, rm);
+      mesh.visible = false;
+      this.nearbyGroup.add(mesh);
+      return mesh;
+    };
+    const ringBase = Math.max(1.2, Math.min(12.0, radiusKm * 0.028));
+    this.airportHoverRing = makeHighlightRing(0x38bdf8, ringBase * 0.72, ringBase * 1.0);
+    this.airportSelectRing = makeHighlightRing(0xfbbf24, ringBase * 0.85, ringBase * 1.25);
 
     const addMarkerPoints = (pts, colorHex, size) => {
       if (pts.length === 0) return;
@@ -875,35 +1079,160 @@ export class FlightShadowScene {
       );
     }
 
-    this._updateNearbyLabelVisibility();
+    this._applyLabelVisibility();
+    this._syncAirportHighlights();
+  }
+
+  setHoveredAirport(code) {
+    const next = code ? code.toUpperCase() : null;
+    if (this.hoveredAirportCode === next) return;
+    this.hoveredAirportCode = next;
+    this._syncAirportHighlights();
+  }
+
+  setSelectedAirportCode(code) {
+    const next = code ? code.toUpperCase() : null;
+    if (this.selectedAirportCode === next) return;
+    this.selectedAirportCode = next;
+    this._syncAirportHighlights();
+  }
+
+  _syncAirportHighlights() {
+    if (!this.nearbyMarkers) return;
+    let hovMarker = null;
+    let selMarker = null;
+    for (const m of this.nearbyMarkers) {
+      const isHov = m.code === this.hoveredAirportCode;
+      const isSel = m.code === this.selectedAirportCode;
+      if (isHov) hovMarker = m;
+      if (isSel) selMarker = m;
+      if (m.labelMesh && m.labelMesh.userData._canvas && m.labelMesh.userData._labelMeta) {
+        const meta = m.labelMesh.userData._labelMeta;
+        const stateKey = isSel ? 'sel' : isHov ? 'hov' : 'norm';
+        if (m.labelMesh.userData._highlightState !== stateKey) {
+          m.labelMesh.userData._highlightState = stateKey;
+          paintLabelCanvas(m.labelMesh.userData._canvas, meta.code, isSel ? 'SELECT · TRIG=TP' : meta.sub, {
+            fontSize: meta.isLarge ? 32 : 26,
+            subSize: isSel ? 15 : 18,
+            color: isSel ? '#fef08a' : isHov ? '#ffffff' : meta.isLarge ? '#fde68a' : meta.isMedium ? '#7dd3fc' : '#94a3b8',
+            subColor: isSel ? '#fbbf24' : '#cbd5e1',
+            pill: meta.isMajor || isHov || isSel,
+            bg: isSel ? 'rgba(30, 22, 6, 0.94)' : isHov ? 'rgba(12, 34, 58, 0.94)' : 'rgba(7, 12, 22, 0.82)',
+            border: isSel ? '#fbbf24' : isHov ? '#38bdf8' : meta.isLarge ? 'rgba(251, 191, 36, 0.65)' : 'rgba(56, 189, 248, 0.45)',
+            borderWidth: isSel || isHov ? 5 : 3,
+          });
+          m.labelMesh.userData._tex.needsUpdate = true;
+        }
+      }
+    }
+    if (this.airportHoverRing) {
+      if (hovMarker && hovMarker !== selMarker) {
+        this.airportHoverRing.position.set(hovMarker.basePos[0], hovMarker.basePos[1], hovMarker.basePos[2]);
+        this.airportHoverRing.visible = true;
+      } else {
+        this.airportHoverRing.visible = false;
+      }
+    }
+    if (this.airportSelectRing) {
+      if (selMarker) {
+        this.airportSelectRing.position.set(selMarker.basePos[0], selMarker.basePos[1], selMarker.basePos[2]);
+        this.airportSelectRing.visible = true;
+      } else {
+        this.airportSelectRing.visible = false;
+      }
+    }
   }
 
   /**
-   * Distance-aware label culling to keep regional airport labels crisp and uncluttered.
+   * Distance-aware label culling respecting global + airports label toggles.
    */
   _updateNearbyLabelVisibility() {
     if (!this.nearbyMarkers || this.nearbyMarkers.length === 0) return;
+    const allowAirports = this.labelSettings.global && this.labelSettings.airports;
     const dist = this.orbitDist;
     let shown = 0;
     const maxLabels = dist > 300 ? 14 : dist > 120 ? 22 : 34;
 
     for (const m of this.nearbyMarkers) {
-      if (!m.labelSprite) continue;
-      if (m.isLarge) {
-        m.labelSprite.visible = shown < maxLabels;
-      } else if (m.isMajor) {
-        m.labelSprite.visible = dist < 420 && shown < maxLabels;
-      } else {
-        m.labelSprite.visible = dist < 95 && shown < maxLabels;
+      if (!m.labelMesh) continue;
+      if (!allowAirports) {
+        m.labelMesh.visible = false;
+        continue;
       }
-      if (m.labelSprite.visible) shown++;
+      if (m.code === this.selectedAirportCode || m.code === this.hoveredAirportCode) {
+        m.labelMesh.visible = true;
+        shown++;
+        continue;
+      }
+      if (m.isLarge) {
+        m.labelMesh.visible = shown < maxLabels;
+      } else if (m.isMajor) {
+        m.labelMesh.visible = dist < 420 && shown < maxLabels;
+      } else {
+        m.labelMesh.visible = dist < 95 && shown < maxLabels;
+      }
+      if (m.labelMesh.visible) shown++;
     }
   }
 
   /**
-   * 3D world-space ray picking for nearby airport markers (VR Touch Plus).
+   * Orient all observer-facing label billboards toward the observer's head position
+   * (roll = 0, never copying camera quaternion) and apply bounded angular-size scaling
+   * decoupled from geographic scene scale so zoomed-in labels never dwarf runways.
    */
-  pickAirportByRay(rayOrigin, rayDir) {
+  _updateLabelBillboards() {
+    const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
+    if (!camObj) return;
+    camObj.getWorldPosition(this._tmpHeadWorld);
+    this.worldObj.updateMatrixWorld(true);
+    const worldScale = Math.max(1e-5, this.worldObj.scale.x);
+    const inVr = this.sceneEl.is('vr-mode') || worldScale < 0.9;
+
+    const orientAndScale = (mesh) => {
+      if (!mesh || !mesh.visible || !mesh.parent) return;
+      mesh.getWorldPosition(this._tmpObjWorld);
+      const dx = this._tmpHeadWorld.x - this._tmpObjWorld.x;
+      const dy = this._tmpHeadWorld.y - this._tmpObjWorld.y;
+      const dz = this._tmpHeadWorld.z - this._tmpObjWorld.z;
+      const dist = Math.hypot(dx, dy, dz);
+      const horiz = Math.hypot(dx, dz);
+
+      const yaw = horiz > 1e-4 ? Math.atan2(dx, dz) : 0;
+      const pitch = horiz > 1e-4 ? Math.max(-0.65, Math.min(0.65, -Math.atan2(dy, horiz))) : 0;
+      this._tmpEuler.set(pitch, yaw, 0, 'YXZ');
+      this._tmpWorldQuat.setFromEuler(this._tmpEuler);
+      mesh.parent.getWorldQuaternion(this._tmpParentQuat);
+      mesh.quaternion.copy(this._tmpParentQuat.invert().multiply(this._tmpWorldQuat));
+
+      const ang = mesh.userData._angularSize || 0.042;
+      if (inVr) {
+        // Bounded apparent size in physical VR meters, completely decoupled from worldScale!
+        const minM = mesh.userData._minWorldM || 0.055;
+        const maxM = mesh.userData._maxWorldM || 0.22;
+        const wWorldM = Math.max(minM, Math.min(maxM, dist * ang));
+        const localW = wWorldM / worldScale;
+        mesh.scale.set(localW, localW, 1);
+      } else {
+        // Bounded apparent size in desktop km-space (never larger than runways when zoomed in!)
+        const minKm = 0.85;
+        const maxKm = mesh.userData._desktopScaleKm || 14.0;
+        const localW = Math.max(minKm, Math.min(maxKm, dist * ang * 2.2));
+        mesh.scale.set(localW, localW, 1);
+      }
+    };
+
+    for (const lbl of this.contextLabels) orientAndScale(lbl);
+    for (const m of this.nearbyMarkers) {
+      if (m.labelMesh) orientAndScale(m.labelMesh);
+    }
+    if (this.selectionSprite) orientAndScale(this.selectionSprite);
+  }
+
+  /**
+   * 3D world-space ray picking for nearby airport markers AND visible airport labels (VR Touch Plus).
+   * Returns `{ item, code, distance, hitPoint }` so controller laser terminates cleanly on the target.
+   */
+  pickAirportByRay(rayOrigin, rayDir, invokeCallback = true) {
     if (!this.nearbyMarkers || this.nearbyMarkers.length === 0) return null;
     const THREE = this.THREE;
     const pWorld = new THREE.Vector3();
@@ -913,24 +1242,56 @@ export class FlightShadowScene {
 
     let best = null;
     let bestAngle = 0.055;
+    let bestDist = 4.5;
+    let bestPoint = null;
+
+    // 1. Direct raycast against visible airport label billboards first (crisp exact hit distance)
+    const labelMeshes = [];
     for (const m of this.nearbyMarkers) {
-      pWorld.set(m.localPos[0], m.localPos[1], m.localPos[2]).applyMatrix4(matWorld);
-      toPt.subVectors(pWorld, rayOrigin);
-      const dist = toPt.length();
-      if (dist < 0.05) continue;
-      const proj = toPt.dot(rayDir);
-      if (proj <= 0) continue;
-      const perp = Math.sqrt(Math.max(0, dist * dist - proj * proj));
-      const angle = perp / proj;
-      if (angle < bestAngle) {
-        bestAngle = angle;
-        best = m;
+      if (m.labelMesh && m.labelMesh.visible) labelMeshes.push(m.labelMesh);
+    }
+    if (labelMeshes.length > 0) {
+      const rc = new THREE.Raycaster(rayOrigin, rayDir);
+      const hits = rc.intersectObjects(labelMeshes, false);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        const code = hit.object.userData._airportCode;
+        const m = this.nearbyMarkers.find((x) => x.code === code);
+        if (m) {
+          best = m;
+          bestDist = hit.distance;
+          bestPoint = hit.point.clone();
+        }
       }
     }
-    if (best && this.onSelectAirport) {
-      this.onSelectAirport(best.item);
+
+    // 2. Fallback angular cone check on marker stems (works even when labels are hidden!)
+    if (!best) {
+      for (const m of this.nearbyMarkers) {
+        pWorld.set(m.localPos[0], m.localPos[1], m.localPos[2]).applyMatrix4(matWorld);
+        toPt.subVectors(pWorld, rayOrigin);
+        const dist = toPt.length();
+        if (dist < 0.05) continue;
+        const proj = toPt.dot(rayDir);
+        if (proj <= 0) continue;
+        const perp = Math.sqrt(Math.max(0, dist * dist - proj * proj));
+        const angle = perp / proj;
+        if (angle < bestAngle) {
+          bestAngle = angle;
+          best = m;
+          bestDist = proj;
+          bestPoint = pWorld.clone();
+        }
+      }
     }
-    return best;
+
+    if (best) {
+      if (invokeCallback && this.onSelectAirport) {
+        this.onSelectAirport(best.item);
+      }
+      return { item: best.item, code: best.code, distance: bestDist, hitPoint: bestPoint };
+    }
+    return null;
   }
 
   /**
@@ -960,11 +1321,15 @@ export class FlightShadowScene {
     const t0 = performance.now();
     const n = dataset.pointCount;
     const coords = new Float32Array(n * 4); // [eastKm, altAboveSurfKm, southKm, surfCurvYKm]
+    const altValid = new Uint8Array(n);
     const tmp = [0, 0, 0, 0];
 
     for (let i = 0; i < n; i++) {
       const altFt = dataset.altFt[i];
-      const isGround = dataset.onGround[i] === 1;
+      const onGnd = dataset.onGround[i];
+      const isGround = onGnd === 1;
+      const valid = hasRenderableAltitude(altFt, onGnd);
+      altValid[i] = valid ? 1 : 0;
       const altM = isGround
         ? this.frame.originAltM
         : Number.isFinite(altFt)
@@ -977,41 +1342,52 @@ export class FlightShadowScene {
       coords[i * 4 + 3] = tmp[3];
     }
     this.sceneCoords = coords;
+    this.pointAltValid = altValid;
 
-    // Count edges strictly inside each trajectory segment (never bridging gaps!)
+    // Count valid 3D edges strictly inside each trajectory segment (never bridging time gaps
+    // OR missing-altitude gaps like N203DS where airborne alt is NULL!)
     const stride = this.vertexStride;
     let totalEdges = 0;
     for (let s = 0; s < dataset.segments.length; s++) {
-      const c = dataset.segments[s].count;
-      if (c >= 2) {
-        if (stride <= 1 || c <= 4) {
-          totalEdges += c - 1;
-        } else {
-          let steps = 0;
-          for (let i = 0; i < c - 1; i += stride) steps++;
-          totalEdges += steps;
-        }
+      const seg = dataset.segments[s];
+      const start = seg.offset;
+      const end = start + seg.count;
+      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+      for (let i = start; i + 1 < end; i += step) {
+        const i0 = i;
+        const i1 = Math.min(i + step, end - 1);
+        if (altValid[i0] && altValid[i1]) totalEdges++;
       }
     }
 
     const style = this._resolveEffectiveTrailStyle();
     this.effectiveTrailStyle = style;
+    this._syncAdaptiveFlags(style);
 
     let stats;
     if (style === 'lines') {
-      stats = this._buildFineLinesMesh(dataset, coords, totalEdges, stride);
+      stats = this._buildFineLinesMesh(dataset, coords, altValid, totalEdges, stride);
     } else if (style === 'tubes') {
-      stats = this._buildSpatialTubesMesh(dataset, coords, totalEdges, stride);
+      stats = this._buildSpatialTubesMesh(dataset, coords, altValid, stride);
     } else {
-      stats = this._buildRibbonMesh(dataset, coords, totalEdges, stride, style === 'streams');
+      stats = this._buildRibbonMesh(dataset, coords, altValid, totalEdges, stride, style === 'streams');
     }
 
     this.tracksGroup.add(this.trailMesh);
     this.updateUniformsAndHeads();
 
+    // Clear stale frame-time history and grant adaptive cooldown so mesh build spikes
+    // NEVER trigger false Auto-quality downgrades after airport switches!
+    this.frameTimes = [];
+    this.adaptiveLowCount = 0;
+    this.adaptiveHighCount = 0;
+    this.adaptiveCooldownUntilMs = Math.max(this.adaptiveCooldownUntilMs, performance.now() + 2800);
+    this.geometryRebuildCount++;
+
     const buildMs = performance.now() - t0;
     this.lastBuildStats = {
       vertexCount: stats.vertexCount,
+      indexCount: stats.indexCount || 0,
       gpuBytes: stats.gpuBytes,
       buildMs,
       style,
@@ -1019,7 +1395,7 @@ export class FlightShadowScene {
     return this.lastBuildStats;
   }
 
-  _buildFineLinesMesh(dataset, coords, totalEdges, stride) {
+  _buildFineLinesMesh(dataset, coords, altValid, totalEdges, stride) {
     const THREE = this.THREE;
     const vCount = totalEdges * 2;
     const pos = new Float32Array(vCount * 3);
@@ -1039,6 +1415,7 @@ export class FlightShadowScene {
       for (let i = start; i + 1 < end; i += step) {
         const i0 = i;
         const i1 = Math.min(i + step, end - 1);
+        if (!altValid[i0] || !altValid[i1]) continue;
 
         pos[v * 3] = coords[i0 * 4];
         pos[v * 3 + 1] = coords[i0 * 4 + 1];
@@ -1099,7 +1476,7 @@ export class FlightShadowScene {
     return { vertexCount: vCount, gpuBytes };
   }
 
-  _buildRibbonMesh(dataset, coords, totalEdges, stride, isStream) {
+  _buildRibbonMesh(dataset, coords, altValid, totalEdges, stride, isStream) {
     const THREE = this.THREE;
     const vCount = totalEdges * 4;
     const iCount = totalEdges * 6;
@@ -1128,6 +1505,7 @@ export class FlightShadowScene {
       for (let i = start; i + 1 < end; i += step) {
         const i0 = i;
         const i1 = Math.min(i + step, end - 1);
+        if (!altValid[i0] || !altValid[i1]) continue;
         const b0 = i0 * 4;
         const b1 = i1 * 4;
 
@@ -1224,15 +1602,59 @@ export class FlightShadowScene {
       pos.byteLength + aSurfY.byteLength + aTangent.byteLength + aSide.byteLength +
       aTime.byteLength + aAlt.byteLength + aVrate.byteLength + aGround.byteLength +
       aSegIdx.byteLength + aArcKm.byteLength + indices.byteLength;
-    return { vertexCount: vCount, gpuBytes };
+    return { vertexCount: vCount, indexCount: iCount, gpuBytes };
   }
 
-  _buildSpatialTubesMesh(dataset, coords, totalEdges, stride) {
+  /**
+   * M3.3 Continuous Spatial Tubes:
+   * Uses shared vertex rings (sides = 4) and parallel-transport (Bishop) frames along each
+   * contiguous valid trajectory run. Eliminates per-edge seams, twist jumps, and transverse
+   * additive bands while reducing vertex count by ~33% compared to M3.2 disconnected 3-prisms.
+   */
+  _buildSpatialTubesMesh(dataset, coords, altValid, stride) {
     const THREE = this.THREE;
-    const sides = 3; // 3-sided prism: 6 vertices, 6 triangles (18 indices) per edge
-    const vCount = totalEdges * sides * 2;
-    const iCount = totalEdges * sides * 6;
+    const sides = 4;
+    const cosA = [1, 0, -1, 0];
+    const sinA = [0, 1, 0, -1];
 
+    // Pass 1: collect contiguous valid runs (never bridging missing-altitude gaps)
+    const runs = [];
+    let totalRings = 0;
+    let totalEdges = 0;
+
+    for (let s = 0; s < dataset.segments.length; s++) {
+      const seg = dataset.segments[s];
+      const start = seg.offset;
+      const end = start + seg.count;
+      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+
+      let run = [];
+      for (let i = start; i < end; i += step) {
+        if (altValid[i]) {
+          run.push(i);
+        } else {
+          if (run.length >= 2) {
+            runs.push({ segIdx: s, indices: run });
+            totalRings += run.length;
+            totalEdges += run.length - 1;
+          }
+          run = [];
+        }
+      }
+      // Ensure final segment vertex is included when stride > 1
+      const last = end - 1;
+      if (last > start && altValid[last] && (run.length === 0 || run[run.length - 1] !== last)) {
+        run.push(last);
+      }
+      if (run.length >= 2) {
+        runs.push({ segIdx: s, indices: run });
+        totalRings += run.length;
+        totalEdges += run.length - 1;
+      }
+    }
+
+    const vCount = totalRings * sides;
+    const iCount = totalEdges * sides * 6;
     const pos = new Float32Array(vCount * 3);
     const aSurfY = new Float32Array(vCount);
     const aRadial = new Float32Array(vCount * 3);
@@ -1243,100 +1665,69 @@ export class FlightShadowScene {
     const aSegIdx = new Float32Array(vCount);
     const indices = new Uint32Array(iCount);
 
-    const cosA = [1, -0.5, -0.5];
-    const sinA = [0, 0.8660254, -0.8660254];
     let v = 0;
     let idx = 0;
 
-    for (let s = 0; s < dataset.segments.length; s++) {
-      const seg = dataset.segments[s];
-      const start = seg.offset;
-      const end = start + seg.count;
-      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+    for (const run of runs) {
+      const rIdx = run.indices;
+      const rLen = rIdx.length;
+      const runPts = new Float32Array(rLen * 3);
+      for (let r = 0; r < rLen; r++) {
+        const b = rIdx[r] * 4;
+        runPts[r * 3] = coords[b];
+        runPts[r * 3 + 1] = coords[b + 3] + coords[b + 1] * this.verticalScale;
+        runPts[r * 3 + 2] = coords[b + 2];
+      }
 
-      for (let i = start; i + 1 < end; i += step) {
-        const i0 = i;
-        const i1 = Math.min(i + step, end - 1);
-        const b0 = i0 * 4;
-        const b1 = i1 * 4;
+      const frames = buildParallelTransportFrames(runPts, rLen);
+      const ringBaseVertex = v;
 
-        let dx = coords[b1] - coords[b0];
-        let dy = (coords[b1 + 1] - coords[b0 + 1]) * this.verticalScale;
-        let dz = coords[b1 + 2] - coords[b0 + 2];
-        const len = Math.hypot(dx, dy, dz) || 1;
-        dx /= len;
-        dy /= len;
-        dz /= len;
-
-        // Orthonormal basis (u, w) perpendicular to segment tangent
-        const refX = Math.abs(dy) < 0.9 ? 0 : 1;
-        const refY = Math.abs(dy) < 0.9 ? 1 : 0;
-        const refZ = 0;
-        let ux = dy * refZ - dz * refY;
-        let uy = dz * refX - dx * refZ;
-        let uz = dx * refY - dy * refX;
-        const uLen = Math.hypot(ux, uy, uz) || 1;
-        ux /= uLen;
-        uy /= uLen;
-        uz /= uLen;
-        const wx = dy * uz - dz * uy;
-        const wy = dz * ux - dx * uz;
-        const wz = dx * uy - dy * ux;
-
-        const vb = v;
-        const alt0 = Number.isFinite(dataset.altFt[i0]) ? dataset.altFt[i0] : 0;
-        const alt1 = Number.isFinite(dataset.altFt[i1]) ? dataset.altFt[i1] : 0;
-        const vr0 = Number.isFinite(dataset.vrateFpm[i0]) ? dataset.vrateFpm[i0] : 0;
-        const vr1 = Number.isFinite(dataset.vrateFpm[i1]) ? dataset.vrateFpm[i1] : 0;
+      for (let r = 0; r < rLen; r++) {
+        const pi = rIdx[r];
+        const b = pi * 4;
+        const ux = frames.u[r * 3], uy = frames.u[r * 3 + 1], uz = frames.u[r * 3 + 2];
+        const wx = frames.w[r * 3], wy = frames.w[r * 3 + 1], wz = frames.w[r * 3 + 2];
+        const altVal = Number.isFinite(dataset.altFt[pi]) ? dataset.altFt[pi] : 0;
+        const vrVal = Number.isFinite(dataset.vrateFpm[pi]) ? dataset.vrateFpm[pi] : 0;
+        const tVal = dataset.tOffsetSec[pi];
+        const gVal = dataset.onGround[pi];
 
         for (let k = 0; k < sides; k++) {
           const rx = ux * cosA[k] + wx * sinA[k];
           const ry = uy * cosA[k] + wy * sinA[k];
           const rz = uz * cosA[k] + wz * sinA[k];
-
-          // Ring 0
-          pos[v * 3] = coords[b0];
-          pos[v * 3 + 1] = coords[b0 + 1];
-          pos[v * 3 + 2] = coords[b0 + 2];
-          aSurfY[v] = coords[b0 + 3];
+          pos[v * 3] = coords[b];
+          pos[v * 3 + 1] = coords[b + 1];
+          pos[v * 3 + 2] = coords[b + 2];
+          aSurfY[v] = coords[b + 3];
           aRadial[v * 3] = rx;
           aRadial[v * 3 + 1] = ry;
           aRadial[v * 3 + 2] = rz;
-          aTime[v] = dataset.tOffsetSec[i0];
-          aAlt[v] = alt0;
-          aVrate[v] = vr0;
-          aGround[v] = dataset.onGround[i0];
-          aSegIdx[v] = s;
-          v++;
-
-          // Ring 1
-          pos[v * 3] = coords[b1];
-          pos[v * 3 + 1] = coords[b1 + 1];
-          pos[v * 3 + 2] = coords[b1 + 2];
-          aSurfY[v] = coords[b1 + 3];
-          aRadial[v * 3] = rx;
-          aRadial[v * 3 + 1] = ry;
-          aRadial[v * 3 + 2] = rz;
-          aTime[v] = dataset.tOffsetSec[i1];
-          aAlt[v] = alt1;
-          aVrate[v] = vr1;
-          aGround[v] = dataset.onGround[i1];
-          aSegIdx[v] = s;
+          aTime[v] = tVal;
+          aAlt[v] = altVal;
+          aVrate[v] = vrVal;
+          aGround[v] = gVal;
+          aSegIdx[v] = run.segIdx;
           v++;
         }
+      }
 
+      // Connect consecutive shared rings smoothly
+      for (let r = 0; r + 1 < rLen; r++) {
+        const r0 = ringBaseVertex + r * sides;
+        const r1 = ringBaseVertex + (r + 1) * sides;
         for (let k = 0; k < sides; k++) {
           const kNext = (k + 1) % sides;
-          const a0 = vb + k * 2;
-          const a1 = vb + k * 2 + 1;
-          const b0i = vb + kNext * 2;
-          const b1i = vb + kNext * 2 + 1;
+          const a0 = r0 + k;
+          const b0 = r0 + kNext;
+          const a1 = r1 + k;
+          const b1 = r1 + kNext;
           indices[idx++] = a0;
-          indices[idx++] = b0i;
+          indices[idx++] = b0;
           indices[idx++] = a1;
           indices[idx++] = a1;
-          indices[idx++] = b0i;
-          indices[idx++] = b1i;
+          indices[idx++] = b0;
+          indices[idx++] = b1;
         }
       }
     }
@@ -1357,7 +1748,7 @@ export class FlightShadowScene {
       fragmentShader: TUBE_FRAGMENT_SHADER,
       transparent: true,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       blending: THREE.AdditiveBlending,
       uniforms: {
         uVerticalScale: { value: this.verticalScale },
@@ -1377,7 +1768,7 @@ export class FlightShadowScene {
     const gpuBytes =
       pos.byteLength + aSurfY.byteLength + aRadial.byteLength + aTime.byteLength +
       aAlt.byteLength + aVrate.byteLength + aGround.byteLength + aSegIdx.byteLength + indices.byteLength;
-    return { vertexCount: vCount, gpuBytes };
+    return { vertexCount: vCount, indexCount: iCount, gpuBytes };
   }
 
   _computeAdaptiveOpacity() {
@@ -1409,13 +1800,13 @@ export class FlightShadowScene {
   }
 
   /**
-   * Show a compact temporary floating callout label right beside the selected trajectory.
-   * Never clutters the scene with labels on unselected aircraft.
+   * Show a compact temporary floating callout label right beside the selected trajectory
+   * (observer-position billboard, respects global + aircraft label toggles).
    */
   setSelectedCallout(title, subtitle) {
     this._clearSelectionSprite();
     if (!title || this.selectedSegIdx < 0) return;
-    const sprite = makeLabelSprite(this.THREE, title, subtitle, {
+    const mesh = makeLabelBillboard(this.THREE, title, subtitle, {
       width: 420,
       height: 112,
       fontSize: 34,
@@ -1426,16 +1817,23 @@ export class FlightShadowScene {
       bg: 'rgba(7, 11, 20, 0.92)',
       border: 'rgba(251, 191, 36, 0.95)',
       depthTest: false,
+      category: 'aircraft',
+      angularSize: 0.075,
+      minWorldM: 0.11,
+      maxWorldM: 0.34,
+      desktopScaleKm: 14.0,
     });
-    sprite.renderOrder = 95;
-    this.selectionSprite = sprite;
-    this.tracksGroup.add(sprite);
+    mesh.renderOrder = 95;
+    mesh.visible = this.labelSettings.global && this.labelSettings.aircraft;
+    this.selectionSprite = mesh;
+    this.tracksGroup.add(mesh);
     this._updateSelectionSpritePosition();
   }
 
   _clearSelectionSprite() {
     if (this.selectionSprite) {
       this.tracksGroup.remove(this.selectionSprite);
+      if (this.selectionSprite.geometry) this.selectionSprite.geometry.dispose();
       if (this.selectionSprite.material.map) this.selectionSprite.material.map.dispose();
       this.selectionSprite.material.dispose();
       this.selectionSprite = null;
@@ -1467,10 +1865,6 @@ export class FlightShadowScene {
         this.selectionSprite.position.set(this.sceneCoords[b], y + 1.8, this.sceneCoords[b + 2]);
       }
     }
-
-    // Scale cleanly in km space so it reads comfortably in both desktop & VR
-    const s = Math.max(4.5, Math.min(18.0, this.orbitDist * 0.14));
-    this.selectionSprite.scale.set(s, s * 0.27, 1);
   }
 
   setSelectedFullRoute(segment) {
@@ -1479,7 +1873,17 @@ export class FlightShadowScene {
 
     const THREE = this.THREE;
     const pts = segment.points;
-    const vCount = (pts.length - 1) * 2;
+    const valid = new Uint8Array(pts.length);
+    let edgeCount = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const alt = p.baro_alt_ft ?? p.geom_alt_ft;
+      valid[i] = hasRenderableAltitude(alt, p.on_ground) ? 1 : 0;
+      if (i > 0 && valid[i - 1] && valid[i]) edgeCount++;
+    }
+    if (edgeCount === 0) return;
+
+    const vCount = edgeCount * 2;
     const pos = new Float32Array(vCount * 3);
     const aSurfY = new Float32Array(vCount);
     const tmp0 = [0, 0, 0, 0];
@@ -1487,10 +1891,11 @@ export class FlightShadowScene {
 
     let v = 0;
     for (let i = 0; i + 1 < pts.length; i++) {
+      if (!valid[i] || !valid[i + 1]) continue;
       const p0 = pts[i];
       const p1 = pts[i + 1];
-      const a0 = p0.on_ground ? this.frame.originAltM : (p0.baro_alt_ft ?? p0.geom_alt_ft ?? 0) * FEET_TO_METERS;
-      const a1 = p1.on_ground ? this.frame.originAltM : (p1.baro_alt_ft ?? p1.geom_alt_ft ?? 0) * FEET_TO_METERS;
+      const a0 = p0.on_ground ? this.frame.originAltM : (p0.baro_alt_ft ?? p0.geom_alt_ft) * FEET_TO_METERS;
+      const a1 = p1.on_ground ? this.frame.originAltM : (p1.baro_alt_ft ?? p1.geom_alt_ft) * FEET_TO_METERS;
       this.frame.toSceneCurvedKm(p0.latitude_e6 * 1e-6, p0.longitude_e6 * 1e-6, a0, tmp0);
       this.frame.toSceneCurvedKm(p1.latitude_e6 * 1e-6, p1.longitude_e6 * 1e-6, a1, tmp1);
 
@@ -1575,6 +1980,9 @@ export class FlightShadowScene {
         else hi = mid;
       }
 
+      // Skip rendering an interpolated aircraft head across a missing-altitude observation gap
+      if (this.pointAltValid && (!this.pointAltValid[lo] || !this.pointAltValid[hi])) continue;
+
       const t0 = tArr[lo];
       const t1 = tArr[hi];
       const span = Math.max(t1 - t0, 1e-4);
@@ -1587,20 +1995,12 @@ export class FlightShadowScene {
       const pz = coords[b0 + 2] + (coords[b1 + 2] - coords[b0 + 2]) * frac;
       const surfY = coords[b0 + 3] + (coords[b1 + 3] - coords[b0 + 3]) * frac;
 
-      // 3D motion direction vector for elongated luminous comet dart
-      let dx = coords[b1] - coords[b0];
-      let dy = coords[b1 + 1] - coords[b0 + 1];
-      let dz = coords[b1 + 2] - coords[b0 + 2];
-      const dLen = Math.hypot(dx, dy, dz);
-      if (dLen > 1e-6) {
-        dx /= dLen;
-        dy /= dLen;
-        dz /= dLen;
-      } else {
-        dx = 0;
-        dy = 0;
-        dz = -1;
-      }
+      // Stabilized 3D motion direction vector (prevents erratic ADS-B taxi heading flips on ground)
+      const isGround = ds.onGround[lo] === 1 || ds.onGround[hi] === 1;
+      computeStabilizedHeading(coords, iStart, iEnd, lo, hi, isGround, this._tmpDir);
+      const dx = this._tmpDir[0];
+      const dy = this._tmpDir[1];
+      const dz = this._tmpDir[2];
 
       const altVal = Number.isFinite(ds.altFt[lo]) ? ds.altFt[lo] : 0;
       const vrVal = Number.isFinite(ds.vrateFpm[lo]) ? ds.vrateFpm[lo] : 0;
@@ -1726,7 +2126,15 @@ export class FlightShadowScene {
     }
 
     if (bestSeg >= 0) {
-      this.onSelectSegment(bestSeg, this.dataset.segments[bestSeg]);
+      // Clicking the already-selected trajectory again deselects it
+      if (bestSeg === this.selectedSegIdx) {
+        this.onSelectSegment(-1, null);
+      } else {
+        this.onSelectSegment(bestSeg, this.dataset.segments[bestSeg]);
+      }
+    } else if (this.selectedSegIdx >= 0 || this.selectedAirportCode) {
+      // Clicking empty space clears selection immediately
+      this.onSelectSegment(-1, null);
     }
   }
 
@@ -1734,10 +2142,15 @@ export class FlightShadowScene {
     const now = performance.now();
     const frameMs = now - this.lastFrameTs;
     this.lastFrameTs = now;
-    if (frameMs > 0 && frameMs < 1000) {
+    // Ignore huge single-frame pauses (>120ms, e.g. tab switch or mesh upload) so Auto quality
+    // measures steady-state rendering cost rather than transient dataset load spikes.
+    if (frameMs > 0 && frameMs < 120) {
       this.frameTimes.push(frameMs);
       if (this.frameTimes.length > 60) this.frameTimes.shift();
     }
+
+    // Orient & scale observer-facing billboards (airports, North, selection callout)
+    this._updateLabelBillboards();
 
     // Advance shader animation clock (for Flowing Streams pulses & comet shimmer)
     const dtSec = Math.min(dtMs * 0.001, 0.1);
@@ -1873,56 +2286,106 @@ export class FlightShadowScene {
     if (preset === 'high') {
       targetDpr = nativeDpr;
       targetStride = 1;
+      this.adaptiveStyleLevel = 0;
     } else if (preset === 'balanced') {
       targetDpr = Math.min(nativeDpr, 1.0);
       targetStride = this.dataset && this.dataset.pointCount > 400000 ? 2 : 1;
+      this.adaptiveStyleLevel = 0;
     } else if (preset === 'performance') {
       targetDpr = 0.85;
       targetStride = this.dataset && this.dataset.pointCount > 100000 ? 2 : 1;
+      this.adaptiveStyleLevel = 0;
     } else {
       targetDpr = nativeDpr;
-      targetStride = this.sceneEl.is('vr-mode') && this.dataset && this.dataset.pointCount > 500000 ? 2 : 1;
+      targetStride = this.sceneEl.is('vr-mode') && this.dataset && this.dataset.pointCount > 650000 ? 2 : 1;
+      this.adaptiveStyleLevel = 0;
     }
+
+    this.adaptiveLowCount = 0;
+    this.adaptiveHighCount = 0;
+    this.adaptiveCooldownUntilMs = performance.now() + 2800;
 
     if (renderer && !this.sceneEl.is('vr-mode')) {
       renderer.setPixelRatio(targetDpr);
     }
 
     const nextStyle = this._resolveEffectiveTrailStyle();
+    this._syncAdaptiveFlags(nextStyle);
     if (targetStride !== this.vertexStride || nextStyle !== this.effectiveTrailStyle) {
       this.vertexStride = targetStride;
       if (this.dataset) {
         this.setRegionalDataset(this.dataset);
+      } else {
+        this.effectiveTrailStyle = nextStyle;
       }
     }
   }
 
+  /**
+   * M3.3 Adaptive Quality Management:
+   * - Never overwrites the user's requested `this.trailStyle`.
+   * - Uses hysteresis, sustained frame-budget thresholds, and cooldowns to avoid oscillation.
+   * - Prefers stride adaptation within the requested style before stepping down effective style.
+   * - Automatically restores requested style & full stride when frame time recovers.
+   */
   evaluateAdaptiveQuality() {
     if (this.qualityPreset !== 'auto' || !this.sceneEl.is('vr-mode')) return;
+    const now = performance.now();
+    if (now < this.adaptiveCooldownUntilMs) return;
     if (this.frameTimes.length < 45) return;
+
     const avgMs = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
-    if (avgMs > 15.5) {
+    const maxStyleSteps = this.trailStyle === 'tubes' ? 2 : this.trailStyle === 'lines' ? 0 : 1;
+
+    if (avgMs > 16.5) {
       this.adaptiveLowCount++;
       this.adaptiveHighCount = 0;
-      if (this.adaptiveLowCount >= 3 && this.dataset && this.dataset.pointCount > 80000) {
+      if (this.adaptiveLowCount >= 4 && this.dataset && this.dataset.pointCount > 80000) {
         this.adaptiveLowCount = 0;
+        let changed = false;
+        let reason = '';
         if (this.vertexStride < 3) {
           this.vertexStride++;
+          reason = `avg ${avgMs.toFixed(1)}ms > 16.5ms: stride ${this.vertexStride}x`;
+          changed = true;
+        } else if (this.adaptiveStyleLevel < maxStyleSteps) {
+          this.adaptiveStyleLevel++;
+          reason = `avg ${avgMs.toFixed(1)}ms > 16.5ms: effective ${this._resolveEffectiveTrailStyle()}`;
+          changed = true;
+        }
+        if (changed) {
+          this.adaptiveCooldownUntilMs = now + 3500;
+          this.adaptiveTransitions.push({ ts: now, dir: 'down', reason, avgMs });
+          if (this.adaptiveTransitions.length > 20) this.adaptiveTransitions.shift();
           this.setRegionalDataset(this.dataset);
-        } else if (this.trailStyle === 'tubes') {
-          this.setTrailStyle('ribbons');
-        } else if (this.trailStyle === 'ribbons' || this.trailStyle === 'streams') {
-          this.setTrailStyle('lines');
         }
       }
-    } else if (avgMs < 10.5) {
+    } else if (avgMs < 11.5) {
       this.adaptiveHighCount++;
       this.adaptiveLowCount = 0;
-      if (this.adaptiveHighCount >= 6 && this.vertexStride > 1) {
-        this.vertexStride--;
+      if (this.adaptiveHighCount >= 6) {
         this.adaptiveHighCount = 0;
-        this.setRegionalDataset(this.dataset);
+        let changed = false;
+        let reason = '';
+        if (this.adaptiveStyleLevel > 0) {
+          this.adaptiveStyleLevel--;
+          reason = `avg ${avgMs.toFixed(1)}ms < 11.5ms: restored ${this._resolveEffectiveTrailStyle()}`;
+          changed = true;
+        } else if (this.vertexStride > 1) {
+          this.vertexStride--;
+          reason = `avg ${avgMs.toFixed(1)}ms < 11.5ms: stride ${this.vertexStride}x`;
+          changed = true;
+        }
+        if (changed && this.dataset) {
+          this.adaptiveCooldownUntilMs = now + 3500;
+          this.adaptiveTransitions.push({ ts: now, dir: 'up', reason, avgMs });
+          if (this.adaptiveTransitions.length > 20) this.adaptiveTransitions.shift();
+          this.setRegionalDataset(this.dataset);
+        }
       }
+    } else {
+      this.adaptiveLowCount = 0;
+      this.adaptiveHighCount = 0;
     }
   }
 
@@ -1945,8 +2408,13 @@ export class FlightShadowScene {
       qualityPreset: this.qualityPreset,
       trailStyle: this.trailStyle,
       effectiveTrailStyle: this.effectiveTrailStyle,
+      adaptiveReduced: this.adaptiveReduced,
+      adaptiveReason: this.adaptiveReason,
+      adaptiveTransitions: this.adaptiveTransitions.length,
+      geometryRebuildCount: this.geometryRebuildCount,
       trailWidthKm: this.trailWidthKm,
       contextVisible: this.contextVisible,
+      labelSettings: { ...this.labelSettings },
       vertexStride: this.vertexStride,
       pixelRatio: renderer ? renderer.getPixelRatio() : 1,
       inVr: this.sceneEl.is('vr-mode'),
