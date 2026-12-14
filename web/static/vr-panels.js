@@ -1,9 +1,11 @@
 // Canvas-backed 3D spatial UI panels for Meta Quest 3 WebXR.
-// Follows VRiemann's CanvasTexture + PlaneGeometry + UV hit-testing pattern,
-// styled with The Mechanics dark-theme Sharp Retro-Tech visual grammar.
-// M3.1: Adds draggable panel headers, saved/resettable layouts, pitch-aware recentering,
-// zero-overlap control deck layout, trajectory style/width/context controls, comfort
-// navigation settings, and explicit Loaded Window vs Trail Exposure feedback.
+// M3.3:
+// - True hardware depth occlusion (depthTest: true, depthWrite: true, alphaTest: 0.04).
+// - Observer-relative anchoring ("Follow Observer" default under #rig, optional "World Locked").
+// - Lock Panels mode, smooth roll-free observer-facing orientation helper, reliable Recenter & Reset.
+// - Dedicated toggleable VR Settings & Guide panel (locomotion, turn modes, deadzones, labels, legend).
+// - Press-and-hold numeric controls with current values, units, and min/max limit states.
+// - High-contrast simplified Radar Shadow VR mark (/assets/flightshadow-vr.svg).
 
 import {
   formatDistance,
@@ -16,8 +18,34 @@ import {
 
 const SANS = '"IBM Plex Sans", system-ui, sans-serif';
 const MONO = '"IBM Plex Mono", ui-monospace, monospace';
-const PANEL_RENDER_ORDER = 100;
-const LAYOUT_STORAGE_KEY = 'fs.vr.panelLayout.v1';
+const PANEL_RENDER_ORDER = 20;
+const LAYOUT_STORAGE_KEY = 'fs.vr.panelLayout.v2';
+const PANEL_PREFS_STORAGE_KEY = 'fs.vr.panelPrefs.v1';
+
+/**
+ * Compute a roll-free local quaternion that orients a panel's +Z front face toward `headWorldPos`.
+ * Works identically regardless of parent transforms (#rig vs world), teleportation, or scene scale.
+ */
+export function computeObserverFacingLocalQuat(
+  THREE,
+  panelWorldPos,
+  headWorldPos,
+  parentWorldQuat,
+  maxPitchRad = 0.56
+) {
+  const dx = headWorldPos.x - panelWorldPos.x;
+  const dy = headWorldPos.y - panelWorldPos.y;
+  const dz = headWorldPos.z - panelWorldPos.z;
+  const horizDist = Math.hypot(dx, dz);
+
+  const yaw = horizDist > 1e-4 ? Math.atan2(dx, dz) : 0;
+  const rawPitch = horizDist > 1e-4 ? -Math.atan2(dy, horizDist) : 0;
+  const pitch = Math.max(-maxPitchRad, Math.min(maxPitchRad, rawPitch));
+
+  const worldQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+  if (!parentWorldQuat) return worldQuat;
+  return parentWorldQuat.clone().invert().multiply(worldQuat);
+}
 
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -49,6 +77,7 @@ class SpatialPanel {
     this.widgets = [];
     this.dirty = true;
     this.isGrabbed = false;
+    this.isLocked = false;
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = pw;
@@ -59,13 +88,16 @@ class SpatialPanel {
     this.tex.colorSpace = THREE.SRGBColorSpace;
     this.tex.anisotropy = 4;
 
+    // Hardware depthTest + depthWrite + alphaTest ensures physically accurate
+    // occlusion between panels in both stereo eyes (closer panel always occludes farther).
     const mat = new THREE.MeshBasicMaterial({
       map: this.tex,
       transparent: true,
+      alphaTest: 0.04,
       side: THREE.DoubleSide,
       toneMapped: false,
-      depthTest: false,
-      depthWrite: false,
+      depthTest: true,
+      depthWrite: true,
     });
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(wM, hM), mat);
     this.mesh.renderOrder = PANEL_RENDER_ORDER;
@@ -78,39 +110,48 @@ class SpatialPanel {
     const c = this.ctx;
     c.clearRect(0, 0, this.pw, this.ph);
 
-    // Sharp Retro-Tech dark panel backing
-    c.fillStyle = 'rgba(7, 11, 19, 0.94)';
+    // Sharp Retro-Tech opaque dark panel backing (alpha 0.98 for crisp Z-write occlusion)
+    c.fillStyle = 'rgba(7, 11, 19, 0.98)';
     roundRect(c, 0, 0, this.pw, this.ph, 12);
     c.fill();
-    c.strokeStyle = this.isGrabbed ? '#fbbf24' : 'rgba(120, 152, 196, 0.45)';
+    c.strokeStyle = this.isGrabbed ? '#fbbf24' : 'rgba(120, 152, 196, 0.48)';
     c.lineWidth = this.isGrabbed ? 5 : 3;
     roundRect(c, 1.5, 1.5, this.pw - 3, this.ph - 3, 12);
     c.stroke();
 
     // Clearly identifiable draggable top header bar (54 px tall)
     const dragId = `${this.name}:drag`;
-    const isDragHover = (hoverWidget && hoverWidget.id === dragId) || this.isGrabbed;
+    const isDragHover = !this.isLocked && ((hoverWidget && hoverWidget.id === dragId) || this.isGrabbed);
     c.fillStyle = this.isGrabbed
       ? 'rgba(251, 191, 36, 0.28)'
       : isDragHover
         ? 'rgba(56, 189, 248, 0.24)'
-        : 'rgba(18, 28, 46, 0.92)';
+        : 'rgba(18, 28, 46, 0.96)';
     roundRect(c, 6, 6, this.pw - 12, 52, 8);
     c.fill();
 
     // Top accent stripe
-    c.fillStyle = this.isGrabbed ? '#fbbf24' : 'rgba(56, 189, 248, 0.72)';
+    c.fillStyle = this.isGrabbed ? '#fbbf24' : this.isLocked ? '#64748b' : 'rgba(56, 189, 248, 0.78)';
     c.fillRect(14, 8, this.pw - 28, 3);
 
-    // Grip dots + optional Radar Shadow brand icon + title
-    drawText(c, '⠿', 22, 41, { size: 24, weight: 700, color: isDragHover ? '#fbbf24' : '#64748b' });
+    // Grip dots + optional high-contrast VR Radar Shadow mark + title
+    drawText(c, this.isLocked ? '🔒' : '⠿', 22, 41, {
+      size: 22,
+      weight: 700,
+      color: isDragHover ? '#fbbf24' : '#64748b',
+    });
     let titleX = 54;
     if (this.brandIcon && this.brandIcon.complete && this.brandIcon.naturalWidth > 0) {
-      c.drawImage(this.brandIcon, 50, 15, 34, 34);
-      titleX = 94;
+      c.drawImage(this.brandIcon, 50, 12, 38, 38);
+      titleX = 98;
     }
     drawText(c, this.title, titleX, 40, { size: 22, weight: 700, color: '#f8fafc' });
-    drawText(c, this.isGrabbed ? 'MOVING (STICK: DIST)' : 'GRAB HEADER TO MOVE', this.pw - 24, 39, {
+    const statusRight = this.isLocked
+      ? 'PANELS LOCKED'
+      : this.isGrabbed
+        ? 'MOVING (STICK: DIST)'
+        : 'GRAB HEADER TO MOVE';
+    drawText(c, statusRight, this.pw - 24, 39, {
       size: 15,
       font: MONO,
       align: 'right',
@@ -133,12 +174,15 @@ class SpatialPanel {
 
   button(c, x, y, w, h, label, onClick, opts = {}) {
     const id = opts.id || `${this.name}:${label}:${x}:${y}`;
-    const isHover = opts.hoverWidget && opts.hoverWidget.id === id;
+    const disabled = !!opts.disabled;
+    const isHover = !disabled && opts.hoverWidget && opts.hoverWidget.id === id;
     const active = !!opts.active;
     const accent = !!opts.accent;
     const warn = !!opts.warn;
 
-    if (active) {
+    if (disabled) {
+      c.fillStyle = 'rgba(15, 22, 36, 0.72)';
+    } else if (active) {
       c.fillStyle = 'rgba(56, 189, 248, 0.34)';
     } else if (accent) {
       c.fillStyle = isHover ? 'rgba(180, 224, 96, 0.96)' : 'rgba(163, 214, 82, 0.88)';
@@ -147,32 +191,100 @@ class SpatialPanel {
     } else if (isHover) {
       c.fillStyle = 'rgba(56, 189, 248, 0.22)';
     } else {
-      c.fillStyle = 'rgba(20, 29, 46, 0.92)';
+      c.fillStyle = 'rgba(20, 29, 46, 0.94)';
     }
 
     roundRect(c, x, y, w, h, 6);
     c.fill();
 
-    c.strokeStyle = isHover
-      ? '#f8fafc'
-      : active
-        ? '#38bdf8'
-        : accent
-          ? '#d9f99d'
-          : warn
-            ? '#fbbf24'
-            : 'rgba(120, 152, 196, 0.40)';
+    c.strokeStyle = disabled
+      ? 'rgba(71, 85, 105, 0.28)'
+      : isHover
+        ? '#f8fafc'
+        : active
+          ? '#38bdf8'
+          : accent
+            ? '#d9f99d'
+            : warn
+              ? '#fbbf24'
+              : 'rgba(120, 152, 196, 0.42)';
     c.lineWidth = isHover ? 3 : 1.5;
     roundRect(c, x, y, w, h, 6);
     c.stroke();
 
-    c.fillStyle = accent ? '#09101a' : warn ? '#fde68a' : '#f1f5f9';
+    c.fillStyle = disabled ? '#475569' : accent ? '#09101a' : warn ? '#fde68a' : '#f1f5f9';
     c.font = `600 ${opts.fontSize || Math.min(22, Math.floor(h * 0.44))}px ${opts.mono ? MONO : SANS}`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillText(label, x + w / 2, y + h / 2 + 1);
 
-    this.widgets.push({ id, type: 'button', x, y, w, h, label, onClick, panel: this });
+    this.widgets.push({
+      id,
+      type: 'button',
+      x,
+      y,
+      w,
+      h,
+      label,
+      onClick,
+      disabled,
+      holdable: !!opts.holdable,
+      panel: this,
+    });
+  }
+
+  /**
+   * Numeric stepper with press-and-hold repeat, current formatted value, and explicit min/max states.
+   */
+  stepper(c, x, y, w, h, label, valueStr, onDec, onInc, opts = {}) {
+    const atMin = !!opts.atMin;
+    const atMax = !!opts.atMax;
+    const btnW = opts.btnW || 44;
+    const idBase = opts.id || `${this.name}:step:${label}:${x}:${y}`;
+
+    this.button(c, x, y, btnW, h, '−', onDec, {
+      id: `${idBase}:dec`,
+      mono: true,
+      fontSize: 22,
+      disabled: atMin,
+      holdable: true,
+      hoverWidget: opts.hoverWidget,
+    });
+
+    const midX = x + btnW + 4;
+    const midW = w - btnW * 2 - 8;
+    c.fillStyle = 'rgba(13, 20, 34, 0.94)';
+    roundRect(c, midX, y, midW, h, 6);
+    c.fill();
+    c.strokeStyle = atMin || atMax ? 'rgba(251, 191, 36, 0.55)' : 'rgba(120, 152, 196, 0.30)';
+    c.lineWidth = 1.2;
+    roundRect(c, midX, y, midW, h, 6);
+    c.stroke();
+
+    drawText(c, label, midX + midW / 2, y + h * 0.36, {
+      size: 13,
+      weight: 600,
+      align: 'center',
+      base: 'middle',
+      color: '#94a3b8',
+    });
+    drawText(c, valueStr, midX + midW / 2, y + h * 0.72, {
+      size: 16,
+      font: MONO,
+      weight: 700,
+      align: 'center',
+      base: 'middle',
+      color: atMin || atMax ? '#fde68a' : '#f8fafc',
+    });
+
+    this.button(c, x + w - btnW, y, btnW, h, '+', onInc, {
+      id: `${idBase}:inc`,
+      mono: true,
+      fontSize: 22,
+      disabled: atMax,
+      holdable: true,
+      hoverWidget: opts.hoverWidget,
+    });
   }
 
   slider(c, x, y, w, h, frac, onChange, opts = {}) {
@@ -231,24 +343,101 @@ const KB_ROWS = [
 
 const DEFAULT_ARC = {
   nav: { deg: -44, yM: 1.38, radius: 1.88, tiltX: 0 },
-  ctrl: { deg: 0, yM: 0.78, radius: 1.68, tiltX: -0.28 },
+  ctrl: { deg: 0, yM: 0.78, radius: 1.68, tiltX: -0.26 },
   info: { deg: 44, yM: 1.38, radius: 1.88, tiltX: 0 },
+  settings: { deg: 0, yM: 1.54, radius: 1.72, tiltX: 0.04 },
 };
 
 export class VrPanelRig {
-  constructor(THREE, panelsRootObj, actions) {
+  constructor(THREE, panelsRootObj, rigObj, sceneRootObj, actions) {
     this.THREE = THREE;
     this.root = panelsRootObj;
+    this.rigObj = rigObj;
+    this.sceneRootObj = sceneRootObj;
     this.actions = actions;
     this.hoverWidget = null;
     this.searchQuery = '';
     this.searchResults = [];
-    this.uiMode = 0; // 0 = panels shown, 1 = panels hidden (beams active for flight pick), 2 = all hidden
+    this.uiMode = 0; // 0 = panels shown, 1 = panels hidden (beams active), 2 = all hidden
+    this.settingsOpen = false;
+    this.anchorMode = 'follow'; // 'follow' (default, under #rig) | 'world' (under scene root)
+    this.panelsLocked = false;
 
+    this._loadPrefs();
     this.panels = {};
     this._buildPanels();
     this.loadSavedLayout();
+    this._applyAnchorParent(false);
     this.setVisible(false);
+  }
+
+  _loadPrefs() {
+    try {
+      const raw = localStorage.getItem(PANEL_PREFS_STORAGE_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p.anchorMode === 'follow' || p.anchorMode === 'world') this.anchorMode = p.anchorMode;
+      if (typeof p.panelsLocked === 'boolean') this.panelsLocked = p.panelsLocked;
+    } catch (_) {}
+  }
+
+  _savePrefs() {
+    try {
+      localStorage.setItem(
+        PANEL_PREFS_STORAGE_KEY,
+        JSON.stringify({
+          anchorMode: this.anchorMode,
+          panelsLocked: this.panelsLocked,
+        })
+      );
+    } catch (_) {}
+  }
+
+  setAnchorMode(mode) {
+    if (mode !== 'follow' && mode !== 'world') return;
+    if (this.anchorMode === mode) return;
+    this.anchorMode = mode;
+    this._applyAnchorParent(true);
+    this._savePrefs();
+    this.markDirty();
+  }
+
+  toggleAnchorMode() {
+    this.setAnchorMode(this.anchorMode === 'follow' ? 'world' : 'follow');
+  }
+
+  setPanelsLocked(locked) {
+    this.panelsLocked = !!locked;
+    for (const p of Object.values(this.panels)) {
+      p.isLocked = this.panelsLocked;
+      p.dirty = true;
+    }
+    this._savePrefs();
+  }
+
+  togglePanelsLocked() {
+    this.setPanelsLocked(!this.panelsLocked);
+  }
+
+  toggleSettingsPanel() {
+    this.settingsOpen = !this.settingsOpen;
+    if (this.panels.settings) {
+      this.panels.settings.mesh.visible = this.settingsOpen;
+      this.panels.settings.dirty = true;
+    }
+    this.markDirty();
+  }
+
+  _applyAnchorParent(preserveWorldTransform) {
+    const targetParent = this.anchorMode === 'world' ? this.sceneRootObj : this.rigObj;
+    if (!targetParent || this.root.parent === targetParent) return;
+    if (preserveWorldTransform) {
+      this.root.updateMatrixWorld(true);
+      targetParent.updateMatrixWorld(true);
+      targetParent.attach(this.root);
+    } else {
+      targetParent.add(this.root);
+    }
   }
 
   _buildPanels() {
@@ -314,10 +503,19 @@ export class VrPanelRig {
         for (const a of results) {
           const code = a.icao_code || a.ident;
           const label = `${code}${a.iata_code ? '/' + a.iata_code : ''}  ${a.name.slice(0, 32)} (${a.iso_country || ''})`;
-          p.button(c, 28, ry, 764, 46, label, () => {
-            this._kbClear();
-            this.actions.selectAirport(code);
-          }, { mono: true, fontSize: 18, hoverWidget: hov });
+          p.button(
+            c,
+            28,
+            ry,
+            764,
+            46,
+            label,
+            () => {
+              this._kbClear();
+              this.actions.selectAirport(code);
+            },
+            { mono: true, fontSize: 18, hoverWidget: hov }
+          );
           ry += 52;
         }
       } else {
@@ -377,6 +575,8 @@ export class VrPanelRig {
       const hrStr = `${String(s.windowStartHour).padStart(2, '0')}:00 UTC`;
       p.button(c, 28, 926, 176, 52, '− 1h Start', () => this.actions.stepWindowStart(-1), {
         mono: true,
+        holdable: true,
+        disabled: s.windowStartHour <= 0,
         hoverWidget: hov,
       });
       drawText(c, `Start: ${hrStr}`, 410, 960, {
@@ -387,62 +587,80 @@ export class VrPanelRig {
       });
       p.button(c, 616, 926, 176, 52, '+ 1h Start', () => this.actions.stepWindowStart(1), {
         mono: true,
+        holdable: true,
+        disabled: s.windowStartHour >= 23,
         hoverWidget: hov,
       });
 
-      // Clean footer note
       drawText(c, 'Window width controls how much history is loaded from ClickHouse.', 28, 1024, {
         size: 16,
         color: '#64748b',
       });
     });
 
-    // 2. Center-bottom panel: Timeline, Exposure, Styles, Comfort & Quality (zero overlap!)
-    const ctrl = new SpatialPanel(THREE, 'ctrl', 1.24, 0.92, 1040, 770, 'VR CONTROL DECK', (c, p, hov) => {
+    // 2. Center-bottom panel: Timeline, Exposure, Styles, Steppers, Quality & Settings toggle
+    const ctrl = new SpatialPanel(THREE, 'ctrl', 1.24, 0.94, 1040, 790, 'VR CONTROL DECK', (c, p, hov) => {
       const s = this.actions.getState();
       const bounds = this.actions.getWindowBoundsMs();
       const spanSec = Math.max(1, (bounds.endMs - bounds.startMs) / 1000);
       const clock = this.actions.formatClock();
       const coverage = this.actions.getCoverageStatus();
+      const m = this.actions.getMetrics();
+      const r = m.render || {};
 
-      // Live UTC clock + Transport row
-      p.button(c, 28, 74, 144, 52, s.playing ? 'PAUSE' : 'PLAY', () => this.actions.togglePlay(), {
-        accent: true,
-        hoverWidget: hov,
-      });
-      let sx = 184;
-      for (const spd of [1, 10, 60, 300, 1200]) {
-        p.button(c, sx, 74, 92, 52, `${spd}×`, () => this.actions.setSpeed(spd), {
-          active: s.playbackSpeed === spd,
-          mono: true,
-          fontSize: 19,
+      // Row 1: Transport (clearly distinguishes Replay vs static Accumulated mode)
+      if (s.staticMode) {
+        p.button(c, 28, 74, 144, 52, 'STATIC', () => this.actions.setStaticMode(false), {
+          warn: true,
+          fontSize: 18,
           hoverWidget: hov,
         });
-        sx += 100;
+      } else {
+        p.button(c, 28, 74, 144, 52, s.playing ? 'PAUSE' : 'PLAY', () => this.actions.togglePlay(), {
+          accent: true,
+          hoverWidget: hov,
+        });
       }
-      p.button(c, 696, 74, 148, 52, 'Recenter', () => this.actions.recenter(), { fontSize: 19, hoverWidget: hov });
-      p.button(c, 856, 74, 156, 52, 'Exit VR', () => this.actions.exitVr(), { fontSize: 19, hoverWidget: hov });
+      let sx = 184;
+      for (const spd of [1, 10, 60, 300, 1200]) {
+        p.button(c, sx, 74, 86, 52, `${spd}×`, () => this.actions.setSpeed(spd), {
+          active: !s.staticMode && s.playbackSpeed === spd,
+          disabled: s.staticMode,
+          mono: true,
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        sx += 94;
+      }
+      p.button(c, 660, 74, 124, 52, 'Settings', () => this.toggleSettingsPanel(), {
+        active: this.settingsOpen,
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 792, 74, 112, 52, 'Recenter', () => this.actions.recenter(), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 912, 74, 100, 52, 'Exit VR', () => this.actions.exitVr(), { fontSize: 17, hoverWidget: hov });
 
-      // Playhead scrubber + Explicit Loaded Window label
-      drawText(c, `PLAYHEAD · LOADED: ${coverage.loadedLabel}`, 28, 160, { size: 18, color: '#94a3b8' });
-      drawText(c, clock, 1012, 160, { size: 22, font: MONO, weight: 700, align: 'right', color: '#fbbf24' });
-      p.slider(c, 28, 170, 984, 42, s.playheadSec / spanSec, (f) => this.actions.setPlayheadFrac(f), {
+      // Row 2: Playhead scrubber + Explicit Loaded Window label
+      const modeTag = s.staticMode ? 'STATIC ACCUMULATED' : 'REPLAY PLAYHEAD';
+      drawText(c, `${modeTag} · LOADED: ${coverage.loadedLabel}`, 28, 158, { size: 17, color: '#94a3b8' });
+      drawText(c, clock, 1012, 158, { size: 21, font: MONO, weight: 700, align: 'right', color: '#fbbf24' });
+      p.slider(c, 28, 168, 984, 40, s.playheadSec / spanSec, (f) => this.actions.setPlayheadFrac(f), {
         id: 'ctrl:playhead',
-        color: '#38bdf8',
+        color: s.staticMode ? '#64748b' : '#38bdf8',
         hoverWidget: hov,
       });
 
-      // Independent Trail Exposure slider + presets + Coverage Warning
+      // Row 3: Independent Trail Exposure slider + separated presets + Coverage Warning
       const expMin = Math.round(s.exposureSec / 60);
       const expLabel = expMin < 60 ? `${expMin} min` : `${(expMin / 60).toFixed(expMin % 60 === 0 ? 0 : 1)} h`;
-      drawText(c, `TRAIL EXPOSURE: ${expLabel}`, 28, 246, { size: 18, weight: 700, color: '#fbbf24' });
+      drawText(c, `TRAIL EXPOSURE: ${expLabel}`, 28, 244, { size: 18, weight: 700, color: '#fbbf24' });
       if (coverage.exceedsLoaded) {
-        drawText(c, `⚠ Exceeds loaded ${coverage.loadedWidthLabel}`, 300, 246, {
-          size: 17,
+        drawText(c, `⚠ Exceeds ${coverage.loadedWidthLabel}`, 310, 244, {
+          size: 16,
           font: MONO,
           color: '#fbbf24',
         });
-        p.button(c, 770, 218, 242, 36, `Expand to ${coverage.suggestedLabel}`, () => this.actions.expandWindowToExposure(), {
+        p.button(c, 754, 216, 258, 36, `Expand to ${coverage.suggestedLabel}`, () => this.actions.expandWindowToExposure(), {
           warn: true,
           mono: true,
           fontSize: 16,
@@ -450,11 +668,14 @@ export class VrPanelRig {
         });
       }
 
-      p.slider(c, 28, 258, 500, 42, (expMin - 1) / 1439, (f) => this.actions.setExposureMinutes(Math.round(1 + f * 1439)), {
+      p.slider(c, 28, 258, 468, 40, (expMin - 1) / 1439, (f) => this.actions.setExposureMinutes(Math.round(1 + f * 1439)), {
         id: 'ctrl:exposure',
         color: '#fbbf24',
         hoverWidget: hov,
       });
+      // Visual separator between slider and duration presets
+      c.fillStyle = 'rgba(120, 152, 196, 0.32)';
+      c.fillRect(512, 260, 2, 36);
       const expPresets = [
         [15, '15m'],
         [60, '60m'],
@@ -462,152 +683,243 @@ export class VrPanelRig {
         [360, '6h'],
         [1440, '24h'],
       ];
-      let ex = 544;
-      for (const [m, lbl] of expPresets) {
-        p.button(c, ex, 258, 86, 42, lbl, () => this.actions.setExposureMinutes(m), {
-          active: expMin === m,
+      let ex = 530;
+      for (const [minVal, lbl] of expPresets) {
+        p.button(c, ex, 258, 90, 40, lbl, () => this.actions.setExposureMinutes(minVal), {
+          active: expMin === minVal,
           mono: true,
-          fontSize: 18,
+          fontSize: 17,
           hoverWidget: hov,
         });
-        ex += 94;
+        ex += 98;
       }
 
-      // Display Mode & Color Palette
-      drawText(c, 'MODE & COLOR PALETTE', 28, 336, { size: 17, color: '#94a3b8' });
-      p.button(c, 28, 348, 152, 48, 'Replay', () => this.actions.setStaticMode(false), {
+      // Row 4: Display Mode & Color Palette
+      drawText(c, 'MODE & COLOR PALETTE', 28, 332, { size: 16, color: '#94a3b8' });
+      p.button(c, 28, 344, 148, 46, 'Replay', () => this.actions.setStaticMode(false), {
         active: !s.staticMode,
         hoverWidget: hov,
       });
-      p.button(c, 190, 348, 178, 48, 'Accumulated', () => this.actions.setStaticMode(true), {
+      p.button(c, 184, 344, 176, 46, 'Accumulated', () => this.actions.setStaticMode(true), {
         active: s.staticMode,
         hoverWidget: hov,
       });
-      let px = 398;
-      for (const [id, lbl] of [[0, 'Fountain Flow'], [1, 'Altitude'], [2, 'Trail Age']]) {
-        p.button(c, px, 348, 196, 48, lbl, () => this.actions.setColorMode(id), {
+      let px = 386;
+      for (const [id, lbl] of [
+        [0, 'Fountain Flow'],
+        [1, 'Altitude'],
+        [2, 'Trail Age'],
+      ]) {
+        p.button(c, px, 344, 202, 46, lbl, () => this.actions.setColorMode(id), {
           active: s.colorMode === id,
           hoverWidget: hov,
         });
-        px += 206;
+        px += 212;
       }
 
-      // Trajectory Geometry Style, Width, Ground Context & Nearby Airports
+      // Row 5: Trajectory Style + Ground + Nearby Airports + Labels
       const styleCur = this.actions.getTrailStyle();
       const ctxVis = this.actions.getContextVisible();
       const nearbyMode = this.actions.getNearbyMode();
       const nearbyLbl = nearbyMode === 'off' ? 'Airports: Off' : nearbyMode === 'all' ? 'Airports: All' : 'Airports: Maj';
-      drawText(c, 'TRAJECTORY STYLE, GROUND & NEARBY AIRPORTS', 28, 430, { size: 17, color: '#94a3b8' });
-      p.button(c, 28, 442, 124, 48, 'Lines', () => this.actions.setTrailStyle('lines'), { active: styleCur === 'lines', fontSize: 18, hoverWidget: hov });
-      p.button(c, 160, 442, 124, 48, 'Ribbons', () => this.actions.setTrailStyle('ribbons'), { active: styleCur === 'ribbons', fontSize: 18, hoverWidget: hov });
-      p.button(c, 292, 442, 124, 48, 'Streams', () => this.actions.setTrailStyle('streams'), { active: styleCur === 'streams', fontSize: 18, hoverWidget: hov });
-      p.button(c, 424, 442, 104, 48, 'Tubes', () => this.actions.setTrailStyle('tubes'), { active: styleCur === 'tubes', fontSize: 18, hoverWidget: hov });
-      p.button(c, 536, 442, 64, 48, 'W−', () => this.actions.stepTrailWidth(-0.08), { mono: true, fontSize: 18, hoverWidget: hov });
-      p.button(c, 608, 442, 64, 48, 'W+', () => this.actions.stepTrailWidth(0.08), { mono: true, fontSize: 18, hoverWidget: hov });
-      p.button(c, 682, 442, 142, 48, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), { active: ctxVis, fontSize: 17, hoverWidget: hov });
-      p.button(c, 834, 442, 178, 48, nearbyLbl, () => this.actions.cycleNearbyMode(), { active: nearbyMode !== 'off', fontSize: 17, hoverWidget: hov });
-
-      // Scale, Lift, Glow, Units & Reset Layout
-      const unitMeta = getProfileMeta(s.unitProfile);
-      drawText(c, 'SCALE, LIFT, GLOW, UNITS & LAYOUT', 28, 524, { size: 17, color: '#94a3b8' });
-      p.button(c, 28, 536, 98, 48, 'Scale −', () => this.actions.stepWorldScale(0.8), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 134, 536, 98, 48, 'Scale +', () => this.actions.stepWorldScale(1.25), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 244, 536, 92, 48, 'Lift −', () => this.actions.stepVerticalScale(-0.5), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 344, 536, 92, 48, 'Lift +', () => this.actions.stepVerticalScale(0.5), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 448, 536, 96, 48, 'Glow −', () => this.actions.stepIntensity(-0.2), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 552, 536, 96, 48, 'Glow +', () => this.actions.stepIntensity(0.2), { fontSize: 17, hoverWidget: hov });
-      p.button(c, 662, 536, 178, 48, `Units: ${unitMeta.label}`, () => this.actions.cycleUnitProfile(), {
-        active: true,
-        mono: true,
+      const labelsOn = this.actions.getLabelsVisible();
+      const aqNote = r.adaptiveReduced ? `  [AUTO: ${r.effectiveTrailStyle} · ${r.adaptiveReason}]` : '';
+      drawText(c, `TRAJECTORY STYLE & CONTEXT${aqNote}`, 28, 424, {
+        size: 16,
+        color: r.adaptiveReduced ? '#fbbf24' : '#94a3b8',
+      });
+      p.button(c, 28, 436, 114, 46, 'Lines', () => this.actions.setTrailStyle('lines'), {
+        active: styleCur === 'lines',
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 150, 436, 120, 46, 'Ribbons', () => this.actions.setTrailStyle('ribbons'), {
+        active: styleCur === 'ribbons',
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 278, 436, 120, 46, 'Streams', () => this.actions.setTrailStyle('streams'), {
+        active: styleCur === 'streams',
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 406, 436, 104, 46, 'Tubes', () => this.actions.setTrailStyle('tubes'), {
+        active: styleCur === 'tubes',
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 524, 436, 146, 46, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), {
+        active: ctxVis,
         fontSize: 17,
         hoverWidget: hov,
       });
-      p.button(c, 850, 536, 162, 48, 'Reset Layout', () => this.actions.resetPanelLayout(), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 678, 436, 166, 46, nearbyLbl, () => this.actions.cycleNearbyMode(), {
+        active: nearbyMode !== 'off',
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 852, 436, 160, 46, labelsOn ? 'Labels ON' : 'Labels OFF', () => this.actions.toggleLabelsVisible(), {
+        active: labelsOn,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
 
-      // Quality & Comfort Navigation row
-      drawText(c, 'QUALITY (72 HZ) & COMFORT NAVIGATION', 28, 616, { size: 17, color: '#94a3b8' });
+      // Row 6: Holdable Numeric Steppers with live values & min/max indicators
+      const worldScale = this.actions.getWorldScale();
+      const vScale = this.actions.getVerticalScale();
+      drawText(c, 'HOLDABLE CONTROLS (PRESS & HOLD FOR CONTINUOUS ADJUSTMENT)', 28, 514, { size: 15, color: '#94a3b8' });
+      p.stepper(
+        c,
+        28,
+        526,
+        236,
+        52,
+        'WIDTH',
+        formatTrailWidth(s.trailWidthKm, s.unitProfile),
+        () => this.actions.stepTrailWidth(-0.04),
+        () => this.actions.stepTrailWidth(0.04),
+        { id: 'ctrl:width', atMin: s.trailWidthKm <= 0.081, atMax: s.trailWidthKm >= 1.199, hoverWidget: hov }
+      );
+      p.stepper(
+        c,
+        278,
+        526,
+        236,
+        52,
+        'GLOW',
+        `${s.intensity.toFixed(2)}×`,
+        () => this.actions.stepIntensity(-0.1),
+        () => this.actions.stepIntensity(0.1),
+        { id: 'ctrl:glow', atMin: s.intensity <= 0.31, atMax: s.intensity >= 2.59, hoverWidget: hov }
+      );
+      p.stepper(
+        c,
+        528,
+        526,
+        236,
+        52,
+        'SCALE',
+        `${(worldScale * 100).toFixed(1)}%`,
+        () => this.actions.stepWorldScale(0.88),
+        () => this.actions.stepWorldScale(1.14),
+        { id: 'ctrl:scale', atMin: worldScale <= 0.0013, atMax: worldScale >= 0.84, hoverWidget: hov }
+      );
+      p.stepper(
+        c,
+        778,
+        526,
+        234,
+        52,
+        'VERT LIFT',
+        `${vScale.toFixed(1)}×`,
+        () => this.actions.stepVerticalScale(-0.25),
+        () => this.actions.stepVerticalScale(0.25),
+        { id: 'ctrl:lift', atMin: vScale <= 0.51, atMax: vScale >= 5.99, hoverWidget: hov }
+      );
+
+      // Row 7: Quality & Panel Anchoring quick row
+      drawText(c, 'QUALITY (72 HZ TARGET) & PANEL ANCHORING', 28, 612, { size: 16, color: '#94a3b8' });
       const qCur = this.actions.getQualityPreset();
       let qx = 28;
-      for (const [qId, qLbl] of [['auto', 'Auto'], ['high', 'High'], ['balanced', 'Bal'], ['performance', 'Perf']]) {
-        p.button(c, qx, 628, 102, 48, qLbl, () => this.actions.setQualityPreset(qId), {
+      for (const [qId, qLbl] of [
+        ['auto', 'Auto'],
+        ['high', 'High'],
+        ['balanced', 'Bal'],
+        ['performance', 'Perf'],
+      ]) {
+        p.button(c, qx, 624, 96, 48, qLbl, () => this.actions.setQualityPreset(qId), {
           active: qCur === qId,
           mono: true,
           fontSize: 17,
           hoverWidget: hov,
         });
-        qx += 110;
+        qx += 104;
       }
 
-      const navCfg = this.actions.getNavSettings();
-      const turnLabel = navCfg.turnMode === 'snap30' ? 'Turn: 30°' : navCfg.turnMode === 'snap45' ? 'Turn: 45°' : 'Turn: Smooth';
-      p.button(c, 486, 628, 174, 48, turnLabel, () => this.actions.cycleTurnMode(), {
+      const anchorLbl = this.anchorMode === 'follow' ? 'Panels: Follow' : 'Panels: World';
+      p.button(c, 456, 624, 182, 48, anchorLbl, () => this.toggleAnchorMode(), {
+        active: this.anchorMode === 'follow',
         mono: true,
         fontSize: 17,
         hoverWidget: hov,
       });
-      p.button(c, 670, 628, 162, 48, `Speed: ${navCfg.moveSensitivity}×`, () => this.actions.cycleMoveSensitivity(), {
-        mono: true,
-        fontSize: 17,
-        hoverWidget: hov,
-      });
-      p.button(c, 842, 628, 170, 48, navCfg.floorLock ? 'Floor: Lock' : 'Floor: Free', () => this.actions.toggleFloorLock(), {
-        active: navCfg.floorLock,
+      p.button(
+        c,
+        646,
+        624,
+        164,
+        48,
+        this.panelsLocked ? 'Locked: ON' : 'Locked: OFF',
+        () => this.togglePanelsLocked(),
+        {
+          active: this.panelsLocked,
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        }
+      );
+      const unitMeta = getProfileMeta(s.unitProfile);
+      p.button(c, 818, 624, 194, 48, `Units: ${unitMeta.label}`, () => this.actions.cycleUnitProfile(), {
         mono: true,
         fontSize: 17,
         hoverWidget: hov,
       });
 
       // Dedicated non-overlapping footer bar
-      c.fillStyle = 'rgba(120, 152, 196, 0.22)';
+      c.fillStyle = 'rgba(120, 152, 196, 0.24)';
       c.fillRect(28, 704, 984, 2);
       drawText(
         c,
-        'Header Drag: Move Panel   |   2-Grip: World Scale   |   2-Trig: Time & Exposure   |   Y: Hide UI',
+        'R-Grip + R-Stick: Scale   |   L-Stick Click: Labels   |   R-Stick Click: Clear   |   Hold A: Reset Layout',
         520,
-        740,
-        { size: 17, font: MONO, align: 'center', color: '#94a3b8' }
+        744,
+        { size: 16, font: MONO, align: 'center', color: '#94a3b8' }
       );
     });
 
-    // 3. Right panel: Performance Telemetry & Selected Flight Inspector
+    // 3. Right panel: Performance Telemetry, Inspector & Airport Legend
     const info = new SpatialPanel(THREE, 'info', 0.88, 1.14, 760, 980, 'TELEMETRY & INSPECTOR', (c, p, hov) => {
       const m = this.actions.getMetrics();
       const r = m.render || {};
       const api = m.api || {};
       const gpu = m.gpu || {};
+      const s = this.actions.getState();
 
       const frameMs = r.avgFrameMs || 0;
       const budgetRatio = Math.min(1.5, frameMs / 13.9);
       const budgetCol = frameMs <= 13.9 ? '#4ade80' : frameMs <= 18.0 ? '#fbbf24' : '#f87171';
-      drawText(c, `FRAME: ${r.fps ? r.fps.toFixed(0) : '—'} FPS (${frameMs.toFixed(1)} ms / 13.9 ms 72Hz)`, 28, 104, {
+      drawText(c, `FRAME: ${r.fps ? r.fps.toFixed(0) : '—'} FPS (${frameMs.toFixed(1)} ms / 13.9 ms 72Hz)`, 28, 102, {
         size: 20,
         font: MONO,
         color: budgetCol,
       });
       c.fillStyle = 'rgba(26, 36, 56, 0.95)';
-      roundRect(c, 28, 118, 704, 16, 4);
+      roundRect(c, 28, 116, 704, 14, 4);
       c.fill();
       c.fillStyle = budgetCol;
-      roundRect(c, 28, 118, Math.min(704, (budgetRatio / 1.5) * 704), 16, 4);
+      roundRect(c, 28, 116, Math.min(704, (budgetRatio / 1.5) * 704), 14, 4);
       c.fill();
 
-      const s = this.actions.getState();
+      const styleStr =
+        r.effectiveTrailStyle !== r.trailStyle
+          ? `${r.trailStyle} → ${r.effectiveTrailStyle} (Auto)`
+          : r.effectiveTrailStyle || 'ribbons';
       const lines = [
         `Points:     ${(m.pointCount || 0).toLocaleString()}${api.limitHit ? ' (⚠ LIMIT HIT)' : ''}  Segs: ${(m.segmentCount || 0).toLocaleString()}`,
         `Active AC:  ${r.activeHeads || 0}   Draw calls: ${r.drawCalls || 0}`,
-        `Style:      ${r.effectiveTrailStyle || 'ribbons'} (${formatTrailWidth(r.trailWidthKm || 0.34, s.unitProfile)})  Stride: ${r.vertexStride || 1}×`,
+        `Style:      ${styleStr} (${formatTrailWidth(r.trailWidthKm || 0.34, s.unitProfile)})  Stride: ${r.vertexStride || 1}×`,
         `GPU Buffer: ${((gpu.gpuBytes || 0) / (1024 * 1024)).toFixed(1)} MB   Quality: ${r.qualityPreset || 'auto'}`,
         `API FSB1:   ${api.fetchMs ? api.fetchMs.toFixed(0) : '—'} ms  (${((api.payloadBytes || 0) / 1024).toFixed(0)} KB)`,
       ];
-      let ly = 172;
+      let ly = 166;
       for (const ln of lines) {
-        const isWarn = ln.includes('LIMIT HIT');
-        drawText(c, ln, 28, ly, { size: 19, font: MONO, color: isWarn ? '#fde68a' : '#cbd5e1' });
-        ly += 34;
+        const isWarn = ln.includes('LIMIT HIT') || ln.includes('(Auto)');
+        drawText(c, ln, 28, ly, { size: 18, font: MONO, color: isWarn ? '#fde68a' : '#cbd5e1' });
+        ly += 32;
       }
 
       c.fillStyle = 'rgba(120, 152, 196, 0.25)';
-      c.fillRect(28, 354, 704, 2);
+      c.fillRect(28, 338, 704, 2);
 
       const selAp = this.actions.getSelectedAirport();
       const selText = this.actions.getSelectedInspectorText();
@@ -615,10 +927,16 @@ export class VrPanelRig {
         const ap = selAp.airport;
         const code = ap.icao_code || ap.ident;
         const maxRwFt = (selAp.runways || []).reduce((acc, rw) => Math.max(acc, rw.length_ft || 0), 0);
-        const rwLabel = (selAp.runways || []).length > 0
-          ? `${selAp.runways.length} active${maxRwFt > 0 ? ' (max ' + formatRunwayLength(maxRwFt, s.unitProfile) + ')' : ''}`
-          : '0 active';
-        drawText(c, 'SELECTED NEARBY AIRPORT', 28, 398, { size: 24, weight: 700, color: '#38bdf8' });
+        const rwLabel =
+          (selAp.runways || []).length > 0
+            ? `${selAp.runways.length} active${maxRwFt > 0 ? ' (max ' + formatRunwayLength(maxRwFt, s.unitProfile) + ')' : ''}`
+            : '0 active';
+        drawText(c, 'SELECTED NEARBY AIRPORT', 28, 382, { size: 23, weight: 700, color: '#38bdf8' });
+        drawText(c, 'Tip: Pull Trigger on it again to Teleport directly', 28, 412, {
+          size: 16,
+          font: MONO,
+          color: '#fbbf24',
+        });
         const apRows = [
           `Code:      ${code}${ap.iata_code ? ' / ' + ap.iata_code : ''}`,
           `Name:      ${(ap.name || '').slice(0, 32)}`,
@@ -628,24 +946,24 @@ export class VrPanelRig {
           `Runways:   ${rwLabel}`,
           `Country:   ${ap.iso_country || '—'}  ${ap.municipality || ''}`,
         ];
-        let sy = 446;
+        let sy = 456;
         for (const row of apRows) {
-          drawText(c, row, 28, sy, { size: 21, font: MONO, color: '#f1f5f9' });
+          drawText(c, row, 28, sy, { size: 20, font: MONO, color: '#f1f5f9' });
           sy += 38;
         }
         p.button(c, 28, 876, 340, 62, `Teleport to ${code}`, () => this.actions.teleportSelectedAirport(), {
           accent: true,
           hoverWidget: hov,
         });
-        p.button(c, 392, 876, 340, 62, 'Close', () => this.actions.clearSelectedAirport(), {
+        p.button(c, 392, 876, 340, 62, 'Clear Selection', () => this.actions.clearSelectedAirport(), {
           hoverWidget: hov,
         });
       } else if (selText) {
-        drawText(c, 'SELECTED TRAJECTORY', 28, 398, { size: 24, weight: 700, color: '#fbbf24' });
-        let sy = 440;
+        drawText(c, 'SELECTED TRAJECTORY', 28, 382, { size: 23, weight: 700, color: '#fbbf24' });
+        let sy = 424;
         for (const row of selText.split('\n')) {
-          drawText(c, row, 28, sy, { size: 20, font: MONO, color: '#f1f5f9' });
-          sy += 36;
+          drawText(c, row, 28, sy, { size: 19, font: MONO, color: '#f1f5f9' });
+          sy += 35;
         }
         p.button(c, 28, 876, 340, 62, 'Zoom Full Route', () => this.actions.zoomSelectedRoute(), {
           accent: true,
@@ -655,40 +973,241 @@ export class VrPanelRig {
           hoverWidget: hov,
         });
       } else {
-        drawText(c, 'SELECTED TRAJECTORY', 28, 398, { size: 24, weight: 700, color: '#fbbf24' });
-        drawText(c, 'Aim laser at any moving aircraft dart', 28, 448, { size: 21, color: '#94a3b8' });
-        drawText(c, 'or luminous stream and pull Trigger', 28, 482, { size: 21, color: '#94a3b8' });
-        drawText(c, 'to inspect its full recorded route.', 28, 516, { size: 21, color: '#94a3b8' });
-        drawText(c, '(Works even when panels are hidden via Y)', 28, 550, { size: 18, color: '#64748b' });
+        drawText(c, 'SCENE INTERACTION', 28, 382, { size: 22, weight: 700, color: '#fbbf24' });
+        drawText(c, '• Aim at aircraft or airport & pull Trigger to select', 28, 422, { size: 19, color: '#cbd5e1' });
+        drawText(c, '• Click empty space or same flight to deselect', 28, 454, { size: 19, color: '#cbd5e1' });
+        drawText(c, '• Click selected airport again to Teleport directly', 28, 486, { size: 19, color: '#cbd5e1' });
 
-        drawText(c, 'QUEST 3 CONTROLLER GUIDE', 28, 624, { size: 20, weight: 700, color: '#38bdf8' });
-        const guide = [
-          'Trigger   : Click UI / Drag Header / Pick Flight',
-          'L Stick   : Smooth Move (Head-Relative)',
-          'R Stick   : Snap/Smooth Turn · Elevator',
-          'L Grip    : Grab & Move Airspace Diorama',
-          '2 Grips   : Two-Hand World Scale',
-          '2 Triggers: Two-Hand Time / Exposure',
-          'A / B     : Recenter Panels / Play-Pause',
-          'X / Y     : Color Mode / Hide VR Panels',
+        // Compact Geographic Symbol Legend (verified against scene.js colors)
+        drawText(c, 'MAP & AIRPORT LEGEND', 28, 548, { size: 20, weight: 700, color: '#38bdf8' });
+        const legend = [
+          ['#fbbf24', 'Large International Airport (amber marker & pill)'],
+          ['#38bdf8', 'Medium Regional Airport (cyan marker & pill)'],
+          ['#64748b', 'Small Airfield (slate dot, visible in All mode)'],
+          ['#ffd27a', 'Active Runway Geometry (OurAirports WGS84)'],
         ];
-        let gy = 664;
+        let gy = 584;
+        for (const [col, desc] of legend) {
+          c.fillStyle = col;
+          c.beginPath();
+          c.arc(40, gy - 6, 7, 0, Math.PI * 2);
+          c.fill();
+          drawText(c, desc, 62, gy, { size: 18, color: '#cbd5e1' });
+          gy += 34;
+        }
+
+        drawText(c, 'QUEST 3 SHORTCUTS', 28, 744, { size: 20, weight: 700, color: '#38bdf8' });
+        const guide = [
+          'L-Stick / R-Stick : Move · Turn & Elevator',
+          'R-Grip + R-Stick  : Continuous Scene Scale',
+          'L-Grip / 2-Grip   : Move / Scale Airspace',
+          '2-Triggers        : Sculpt Time & Exposure',
+          'A / Hold A        : Recenter / Reset Layout',
+          'L-Clk / R-Clk     : Labels ON-OFF / Clear Sel',
+        ];
+        let cy = 780;
         for (const g of guide) {
-          drawText(c, g, 28, gy, { size: 18, font: MONO, color: '#94a3b8' });
-          gy += 33;
+          drawText(c, g, 28, cy, { size: 17, font: MONO, color: '#94a3b8' });
+          cy += 30;
         }
       }
     });
 
-    this.panels = { nav, ctrl, info };
-    // Attach official Radar Shadow brand icon to VR Control Deck header
-    const brandImg = new Image();
-    brandImg.onload = () => {
-      ctrl.brandIcon = brandImg;
+    // 4. Dedicated VR Settings & Comfort Panel (toggleable from Control Deck)
+    const settings = new SpatialPanel(THREE, 'settings', 1.04, 1.06, 900, 920, 'VR SETTINGS & COMFORT', (c, p, hov) => {
+      const navCfg = this.actions.getNavSettings();
+      const lblCfg = this.actions.getLabelSettings();
+
+      // Section 1: Locomotion & Comfort
+      drawText(c, 'LOCOMOTION SENSITIVITY & DEAD ZONE', 28, 96, { size: 18, weight: 700, color: '#38bdf8' });
+      p.stepper(
+        c,
+        28,
+        112,
+        270,
+        54,
+        'HORIZ SPEED',
+        `${navCfg.moveSensitivity.toFixed(2)}×`,
+        () => this.actions.stepNavSetting('moveSensitivity', -0.1, 0.2, 2.5),
+        () => this.actions.stepNavSetting('moveSensitivity', 0.1, 0.2, 2.5),
+        { id: 'set:hspeed', atMin: navCfg.moveSensitivity <= 0.21, atMax: navCfg.moveSensitivity >= 2.49, hoverWidget: hov }
+      );
+      p.stepper(
+        c,
+        314,
+        112,
+        270,
+        54,
+        'VERT SPEED',
+        `${navCfg.verticalSensitivity.toFixed(2)}×`,
+        () => this.actions.stepNavSetting('verticalSensitivity', -0.15, 0.3, 2.5),
+        () => this.actions.stepNavSetting('verticalSensitivity', 0.15, 0.3, 2.5),
+        { id: 'set:vspeed', atMin: navCfg.verticalSensitivity <= 0.31, atMax: navCfg.verticalSensitivity >= 2.49, hoverWidget: hov }
+      );
+      p.stepper(
+        c,
+        600,
+        112,
+        272,
+        54,
+        'DEAD ZONE',
+        `${Math.round(navCfg.deadzone * 100)}%`,
+        () => this.actions.stepNavSetting('deadzone', -0.02, 0.08, 0.36),
+        () => this.actions.stepNavSetting('deadzone', 0.02, 0.08, 0.36),
+        { id: 'set:dead', atMin: navCfg.deadzone <= 0.085, atMax: navCfg.deadzone >= 0.355, hoverWidget: hov }
+      );
+
+      // Acceleration & Ground Floor Constraint
+      drawText(c, 'ACCELERATION CURVE & FLOOR CONSTRAINT', 28, 200, { size: 17, color: '#94a3b8' });
+      const accelModes = [
+        ['off', 'Instant'],
+        ['gentle', 'Gentle Accel'],
+        ['medium', 'Medium Accel'],
+        ['crisp', 'Crisp Accel'],
+      ];
+      let ax = 28;
+      for (const [id, lbl] of accelModes) {
+        p.button(c, ax, 214, 148, 46, lbl, () => this.actions.setNavSetting('accelMode', id), {
+          active: navCfg.accelMode === id,
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        ax += 156;
+      }
+      p.button(
+        c,
+        662,
+        214,
+        210,
+        46,
+        navCfg.floorLock ? 'Ground: Locked' : 'Ground: Free Fly',
+        () => this.actions.toggleFloorLock(),
+        { active: navCfg.floorLock, mono: true, fontSize: 16, hoverWidget: hov }
+      );
+
+      // Turn Mode (Snap 15 / 30 / 45 / Smooth) + Smooth Speed
+      drawText(c, 'ROTATION MODE & SMOOTH TURN SPEED', 28, 296, { size: 17, color: '#94a3b8' });
+      const turns = [
+        ['snap15', 'Snap 15°'],
+        ['snap30', 'Snap 30°'],
+        ['snap45', 'Snap 45°'],
+        ['smooth', 'Smooth Turn'],
+      ];
+      let tx = 28;
+      for (const [id, lbl] of turns) {
+        p.button(c, tx, 310, 142, 48, lbl, () => this.actions.setNavSetting('turnMode', id), {
+          active: navCfg.turnMode === id,
+          mono: true,
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        tx += 150;
+      }
+      p.stepper(
+        c,
+        636,
+        310,
+        236,
+        48,
+        'SMOOTH °/S',
+        `${Math.round(navCfg.smoothTurnDegPerSec)}°/s`,
+        () => this.actions.stepNavSetting('smoothTurnDegPerSec', -10, 30, 120),
+        () => this.actions.stepNavSetting('smoothTurnDegPerSec', 10, 30, 120),
+        {
+          id: 'set:turnspd',
+          atMin: navCfg.smoothTurnDegPerSec <= 30,
+          atMax: navCfg.smoothTurnDegPerSec >= 120,
+          hoverWidget: hov,
+        }
+      );
+
+      // Section 2: Label Visibility
+      drawText(c, 'LABEL VISIBILITY (INDEPENDENT OF MARKERS & RUNWAYS)', 28, 400, { size: 18, weight: 700, color: '#38bdf8' });
+      p.button(c, 28, 416, 200, 48, lblCfg.global ? 'All Labels: ON' : 'All Labels: OFF', () => this.actions.toggleLabelsVisible(), {
+        active: lblCfg.global,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 240, 416, 200, 48, lblCfg.airports ? 'Airports: ON' : 'Airports: OFF', () => this.actions.toggleLabelCategory('airports'), {
+        active: lblCfg.airports && lblCfg.global,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 452, 416, 200, 48, lblCfg.aircraft ? 'Aircraft: ON' : 'Aircraft: OFF', () => this.actions.toggleLabelCategory('aircraft'), {
+        active: lblCfg.aircraft && lblCfg.global,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 664, 416, 208, 48, lblCfg.runways ? 'Runways: ON' : 'Runways: OFF', () => this.actions.toggleLabelCategory('runways'), {
+        active: lblCfg.runways && lblCfg.global,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+
+      // Section 3: Panel Anchoring & Layout Recovery
+      drawText(c, 'SPATIAL PANEL ANCHORING & RECOVERY', 28, 506, { size: 18, weight: 700, color: '#38bdf8' });
+      p.button(c, 28, 522, 204, 48, 'Follow Observer', () => this.setAnchorMode('follow'), {
+        active: this.anchorMode === 'follow',
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 244, 522, 184, 48, 'World Locked', () => this.setAnchorMode('world'), {
+        active: this.anchorMode === 'world',
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 440, 522, 204, 48, this.panelsLocked ? 'Unlock Panels' : 'Lock Panels', () => this.togglePanelsLocked(), {
+        active: this.panelsLocked,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 656, 522, 216, 48, 'Reset Layout', () => this.actions.resetPanelLayout(), {
+        warn: true,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+
+      // Section 4: Concise Parameter Glossary
+      drawText(c, 'CONTROL GLOSSARY', 28, 612, { size: 18, weight: 700, color: '#38bdf8' });
+      const glossary = [
+        'Width    : Ribbon / Stream / Tube trail thickness (lines stay 1 px)',
+        'Glow     : Additive luminance multiplier for trails & pulses',
+        'Quality  : Auto adapts stride/style for 72 Hz; High preserves full detail',
+        'Scale    : Geographic diorama zoom (panels remain fixed size)',
+        'Exposure : Historical trail fade lifetime, independent of playback speed',
+      ];
+      let gy = 648;
+      for (const ln of glossary) {
+        drawText(c, ln, 28, gy, { size: 17, font: MONO, color: '#cbd5e1' });
+        gy += 32;
+      }
+
+      // Bottom action bar
+      p.button(c, 28, 840, 280, 52, 'Reset Comfort Defaults', () => this.actions.resetNavDefaults(), {
+        warn: true,
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+      p.button(c, 656, 840, 216, 52, 'Close Settings', () => this.toggleSettingsPanel(), {
+        accent: true,
+        fontSize: 18,
+        hoverWidget: hov,
+      });
+    });
+
+    this.panels = { nav, ctrl, info, settings };
+    settings.mesh.visible = this.settingsOpen;
+
+    // Load high-contrast simplified VR Radar Shadow mark (transparent background, crisp strokes)
+    const vrBrandImg = new Image();
+    vrBrandImg.onload = () => {
+      ctrl.brandIcon = vrBrandImg;
       ctrl.dirty = true;
     };
-    brandImg.src = '/assets/icon-192.png?v=1';
+    vrBrandImg.src = '/assets/flightshadow-vr.svg?v=2';
+
     for (const p of Object.values(this.panels)) {
+      p.isLocked = this.panelsLocked;
       this.root.add(p.mesh);
     }
     this.applyDefaultArcLayout();
@@ -736,11 +1255,14 @@ export class VrPanelRig {
     } catch (_) {}
   }
 
-  resetLayout() {
+  resetLayout(camObj = null) {
     try {
       localStorage.removeItem(LAYOUT_STORAGE_KEY);
     } catch (_) {}
+    this.uiMode = 0;
+    this.root.visible = true;
     this.applyDefaultArcLayout();
+    if (camObj) this.recenterToCamera(camObj);
     this.markDirty();
   }
 
@@ -771,7 +1293,7 @@ export class VrPanelRig {
     }
     try {
       const res = await this.actions.searchAirports(this.searchQuery);
-      this.searchResults = (res && res.airports) ? res.airports : [];
+      this.searchResults = res && res.airports ? res.airports : [];
     } catch (_) {
       this.searchResults = [];
     }
@@ -779,7 +1301,9 @@ export class VrPanelRig {
   }
 
   getMeshes() {
-    return Object.values(this.panels).map((p) => p.mesh);
+    return Object.values(this.panels)
+      .filter((p) => p.mesh.visible)
+      .map((p) => p.mesh);
   }
 
   setVisible(vis) {
@@ -793,23 +1317,56 @@ export class VrPanelRig {
   }
 
   /**
-   * Pitch-aware recentering: aligns the panel arc horizontally with the observer's gaze
-   * AND adjusts vertical elevation comfortably when looking upward or downward.
+   * Reliable pitch-aware recentering: restores both position AND clean observer-facing
+   * orientation in either Follow Observer or World Locked mode, without losing custom offsets.
    */
   recenterToCamera(camObj) {
     const THREE = this.THREE;
-    const pos = new THREE.Vector3();
-    const dir = new THREE.Vector3();
-    camObj.getWorldPosition(pos);
-    camObj.getWorldDirection(dir);
+    const headWorld = new THREE.Vector3();
+    const dirWorld = new THREE.Vector3();
+    camObj.getWorldPosition(headWorld);
+    camObj.getWorldDirection(dirWorld);
 
-    const pitchY = Math.max(-0.55, Math.min(0.65, dir.y));
-    const horiz = new THREE.Vector3(dir.x, 0, dir.z);
+    const pitchY = Math.max(-0.5, Math.min(0.55, dirWorld.y));
+    const horiz = new THREE.Vector3(dirWorld.x, 0, dirWorld.z);
     if (horiz.lengthSq() < 1e-4) horiz.set(0, 0, -1);
     horiz.normalize();
 
-    this.root.position.set(pos.x, pos.y - 1.38 + pitchY * 0.85, pos.z);
-    this.root.rotation.set(0, Math.atan2(-horiz.x, -horiz.z), 0);
+    const targetWorldPos = new THREE.Vector3(
+      headWorld.x,
+      headWorld.y - 1.38 + pitchY * 0.72,
+      headWorld.z
+    );
+    const targetWorldQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0, Math.atan2(-horiz.x, -horiz.z), 0, 'YXZ')
+    );
+
+    const parent = this.root.parent;
+    if (parent) {
+      parent.updateMatrixWorld(true);
+      const localPos = parent.worldToLocal(targetWorldPos.clone());
+      const parentWorldQuat = new THREE.Quaternion();
+      parent.getWorldQuaternion(parentWorldQuat);
+      const localQuat = parentWorldQuat.clone().invert().multiply(targetWorldQuat);
+      this.root.position.copy(localPos);
+      this.root.quaternion.copy(localQuat);
+    } else {
+      this.root.position.copy(targetWorldPos);
+      this.root.quaternion.copy(targetWorldQuat);
+    }
+
+    // Re-orient every panel cleanly toward the observer (roll = 0) so Recenter always
+    // recovers readability even if a panel was previously rotated away.
+    this.root.updateMatrixWorld(true);
+    const rootWorldQuat = new THREE.Quaternion();
+    this.root.getWorldQuaternion(rootWorldQuat);
+    const panelWorldPos = new THREE.Vector3();
+    for (const p of Object.values(this.panels)) {
+      p.mesh.getWorldPosition(panelWorldPos);
+      const q = computeObserverFacingLocalQuat(THREE, panelWorldPos, headWorld, rootWorldQuat, 0.52);
+      p.mesh.quaternion.copy(q);
+    }
+    this.markDirty();
   }
 
   setHover(widget) {
@@ -826,7 +1383,7 @@ export class VrPanelRig {
   update() {
     if (!this.root.visible) return;
     for (const p of Object.values(this.panels)) {
-      if (p.dirty) p.redraw(this.hoverWidget);
+      if (p.mesh.visible && p.dirty) p.redraw(this.hoverWidget);
     }
   }
 }

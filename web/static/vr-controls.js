@@ -1,13 +1,35 @@
 // Meta Quest 3 Touch Plus WebXR controller integration for FlightShadow.
-// M3.1:
-// - Single world-space interaction ray per controller aligned exactly to WebXR targetRaySpace
-//   via VRiemann's rayOf(el) reading A-Frame laser-controls raycaster.data.{origin, direction}.
-// - Rays terminate cleanly at the nearest panel or trajectory hit with a 3D hit reticle dot.
-// - Remote ray-based grabbing and repositioning of individual spatial panels via header bar.
-// - Smooth acceleration/deceleration navigation, configurable sensitivity, deadzone,
-//   Snap 30° / Snap 45° / Smooth Turn, optional Floor Lock, and restrained WebXR haptics.
+// M3.3:
+// - Single world-space interaction ray per controller aligned to WebXR targetRaySpace.
+// - Simultaneous raycasting on BOTH controllers even while one controller grabs a panel or slider.
+// - Smooth roll-free observer-facing panel orientation during remote grab (zero jump on grab/release).
+// - Press-and-hold numeric button repeat with strict clamping & immediate stop on release/target loss.
+// - Persisted comfort locomotion settings (H/V sensitivity, deadzone, accel curve, Snap 15/30/45, Smooth Turn).
+// - Controller shortcuts (R-Grip+R-Stick continuous scale around focal pivot, L-Click Labels,
+//   R-Click Clear Selection, Hold A Reset Layout, 2nd-trigger/R-Grip+Trigger Direct Airport Teleport).
+// - Airport hover highlighting, laser termination on interactive targets, and empty-space/re-click deselection.
+
+import { computeObserverFacingLocalQuat } from './vr-panels.js';
 
 const DEFAULT_RAY_LENGTH = 4.5;
+const NAV_STORAGE_KEY = 'fs.vr.navSettings.v1';
+const HOLD_INITIAL_DELAY_MS = 360;
+const HOLD_REPEAT_INTERVAL_MS = 110;
+const A_HOLD_RESET_MS = 800;
+
+export const DEFAULT_NAV_SETTINGS = Object.freeze({
+  deadzone: 0.22,
+  moveSensitivity: 0.70,
+  maxSpeed: 1.8,
+  verticalSensitivity: 1.10,
+  accelMode: 'medium', // 'off' | 'gentle' | 'medium' | 'crisp'
+  turnMode: 'snap30',  // 'snap15' | 'snap30' | 'snap45' | 'smooth'
+  smoothTurnDegPerSec: 60,
+  floorLock: true,
+});
+
+export const VR_SCALE_MIN = 0.0012;
+export const VR_SCALE_MAX = 0.85;
 
 export class VrControllerManager {
   constructor(THREE, sceneEl, rigEl, camEl, worldObj, panelRig, scene, actions) {
@@ -30,25 +52,20 @@ export class VrControllerManager {
     this.snapLatched = false;
     this.moveVel = new THREE.Vector3();
 
-    // Configurable comfort navigation settings
-    this.navSettings = {
-      deadzone: 0.20,
-      moveSensitivity: 1.0,    // 0.5, 1.0, 1.8
-      maxSpeed: 2.0,           // m/s at 1.0×
-      verticalSensitivity: 1.4,
-      turnMode: 'snap30',      // 'snap30' | 'snap45' | 'smooth'
-      smoothTurnDegPerSec: 65,
-      floorLock: true,
-    };
+    // Configurable persisted comfort navigation settings
+    this.navSettings = { ...DEFAULT_NAV_SETTINGS };
+    this._loadNavSettings();
 
     this.leftGrip = false;
     this.rightGrip = false;
     this.leftTrigger = false;
     this.rightTrigger = false;
 
-    // Active drag states
+    // Active interaction states
     this.draggingSlider = null; // { hand, widget }
-    this.draggingPanel = null;  // { hand, panel, dist, offsetLocal }
+    this.draggingPanel = null;  // { hand, panel, dist, offsetWorld }
+    this.activeHold = null;     // { hand, widget, elapsedMs, nextFireMs }
+    this.aButtonHold = null;    // { elapsedMs, firedReset }
     this.grabState = null;      // 1-hand world grab
     this.twoGripState = null;   // 2-hand world scale
     this.twoTrigState = null;   // 2-hand time/exposure gesture
@@ -62,6 +79,33 @@ export class VrControllerManager {
     this._bindEvents();
   }
 
+  _loadNavSettings() {
+    try {
+      const raw = localStorage.getItem(NAV_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (typeof saved.deadzone === 'number') this.navSettings.deadzone = Math.max(0.08, Math.min(0.36, saved.deadzone));
+      if (typeof saved.moveSensitivity === 'number') this.navSettings.moveSensitivity = Math.max(0.2, Math.min(2.5, saved.moveSensitivity));
+      if (typeof saved.verticalSensitivity === 'number') this.navSettings.verticalSensitivity = Math.max(0.3, Math.min(2.5, saved.verticalSensitivity));
+      if (['off', 'gentle', 'medium', 'crisp'].includes(saved.accelMode)) this.navSettings.accelMode = saved.accelMode;
+      if (['snap15', 'snap30', 'snap45', 'smooth'].includes(saved.turnMode)) this.navSettings.turnMode = saved.turnMode;
+      if (typeof saved.smoothTurnDegPerSec === 'number') this.navSettings.smoothTurnDegPerSec = Math.max(30, Math.min(120, saved.smoothTurnDegPerSec));
+      if (typeof saved.floorLock === 'boolean') this.navSettings.floorLock = saved.floorLock;
+    } catch (_) {}
+  }
+
+  saveNavSettings() {
+    try {
+      localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(this.navSettings));
+    } catch (_) {}
+  }
+
+  resetNavDefaults() {
+    this.navSettings = { ...DEFAULT_NAV_SETTINGS };
+    this.saveNavSettings();
+    this.panelRig.markDirty();
+  }
+
   _initLaserBeams() {
     const THREE = this.THREE;
     const makeBeamAndReticle = (colorHex) => {
@@ -71,7 +115,8 @@ export class VrControllerManager {
       const mat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.88,
+        depthTest: true,
         depthWrite: false,
       });
       const line = new THREE.Line(geom, mat);
@@ -80,12 +125,12 @@ export class VrControllerManager {
       line.visible = false;
 
       const reticle = new THREE.Mesh(
-        new THREE.SphereGeometry(0.014, 12, 12),
+        new THREE.SphereGeometry(0.013, 12, 12),
         new THREE.MeshBasicMaterial({
           color: 0xffffff,
           transparent: true,
-          opacity: 0.95,
-          depthTest: false,
+          opacity: 0.96,
+          depthTest: true,
           depthWrite: false,
           toneMapped: false,
         })
@@ -93,7 +138,6 @@ export class VrControllerManager {
       reticle.renderOrder = 106;
       reticle.visible = false;
 
-      // Attach to scene root in WORLD SPACE so vertex positions match WebXR targetRaySpace exactly
       this.sceneEl.object3D.add(line);
       this.sceneEl.object3D.add(reticle);
       return { line, reticle, positions };
@@ -118,11 +162,21 @@ export class VrControllerManager {
       this.lcEl.addEventListener('triggerup', () => this._onTriggerUp('left'));
       this.lcEl.addEventListener('gripdown', () => this._onGripDown('left'));
       this.lcEl.addEventListener('gripup', () => this._onGripUp('left'));
-      this.lcEl.addEventListener('xbuttondown', () => this.actions.cycleColorMode());
+      this.lcEl.addEventListener('xbuttondown', () => {
+        this.actions.cycleColorMode();
+        this._pulseHaptic('left', 0.16, 18);
+      });
       this.lcEl.addEventListener('ybuttondown', () => {
         const mode = this.panelRig.cycleUiMode(this.inVr);
         const showBeams = this.inVr && mode < 2;
         this._setBeamsVisible(showBeams);
+        this._pulseHaptic('left', 0.18, 20);
+      });
+      // L-Thumbstick press: Global Labels ON/OFF shortcut
+      this.lcEl.addEventListener('thumbstickdown', () => {
+        this.actions.toggleLabelsVisible();
+        this._pulseHaptic('left', 0.22, 24);
+        this.panelRig.markDirty();
       });
     }
 
@@ -135,8 +189,28 @@ export class VrControllerManager {
       this.rcEl.addEventListener('triggerup', () => this._onTriggerUp('right'));
       this.rcEl.addEventListener('gripdown', () => this._onGripDown('right'));
       this.rcEl.addEventListener('gripup', () => this._onGripUp('right'));
-      this.rcEl.addEventListener('abuttondown', () => this.recenterPanels());
-      this.rcEl.addEventListener('bbuttondown', () => this.actions.togglePlay());
+      // A short press = Recenter panels; Hold A (>0.8s) = Reset Panel Layout
+      this.rcEl.addEventListener('abuttondown', () => {
+        this.aButtonHold = { elapsedMs: 0, firedReset: false };
+      });
+      this.rcEl.addEventListener('abuttonup', () => {
+        if (this.aButtonHold && !this.aButtonHold.firedReset) {
+          this.recenterPanels();
+          this._pulseHaptic('right', 0.2, 22);
+        }
+        this.aButtonHold = null;
+      });
+      this.rcEl.addEventListener('bbuttondown', () => {
+        this.actions.togglePlay();
+        this._pulseHaptic('right', 0.18, 20);
+      });
+      // R-Thumbstick press: Clear Selection shortcut
+      this.rcEl.addEventListener('thumbstickdown', () => {
+        this.actions.clearSelection();
+        this.actions.clearSelectedAirport();
+        this._pulseHaptic('right', 0.22, 24);
+        this.panelRig.markDirty();
+      });
     }
   }
 
@@ -171,7 +245,7 @@ export class VrControllerManager {
 
     const s = this.actions.getState();
     const rKm = Math.max(10, (s && s.radiusKm) || 50);
-    const vrScale = Math.max(0.0022, Math.min(0.05, 1.75 / rKm));
+    const vrScale = Math.max(0.0022, Math.min(0.06, 1.75 / rKm));
     this.worldObj.scale.setScalar(vrScale);
     this.worldObj.position.set(0, 0.95, -2.1);
 
@@ -191,7 +265,13 @@ export class VrControllerManager {
     this.panelRig.setVisible(false);
     this.draggingPanel = null;
     this.draggingSlider = null;
+    this.activeHold = null;
+    this.aButtonHold = null;
+    this.grabState = null;
+    this.twoGripState = null;
+    this.twoTrigState = null;
     this.moveVel.set(0, 0, 0);
+    this.scene.setHoveredAirport(null);
 
     this.worldObj.position.set(0, 0, 0);
     this.worldObj.scale.setScalar(this.scene.spatialScale);
@@ -202,26 +282,51 @@ export class VrControllerManager {
 
   recenterPanels() {
     const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
+    this.panelRig.uiMode = 0;
+    this.panelRig.setVisible(this.inVr);
     this.panelRig.recenterToCamera(camObj);
+  }
+
+  resetPanelLayout() {
+    const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
+    this.panelRig.resetLayout(camObj);
+  }
+
+  /**
+   * Scale the geographic diorama around a predictable world-space pivot point so
+   * close-up runway/aircraft inspection stays centered without displacing the observer.
+   */
+  scaleWorldAroundPivot(nextScale, pivotWorld) {
+    const curScale = Math.max(1e-6, this.worldObj.scale.x);
+    const clamped = Math.max(VR_SCALE_MIN, Math.min(VR_SCALE_MAX, nextScale));
+    const ratio = clamped / curScale;
+    if (Math.abs(ratio - 1) < 1e-6) return clamped;
+
+    const p = this.worldObj.position;
+    p.x = pivotWorld.x + (p.x - pivotWorld.x) * ratio;
+    p.y = pivotWorld.y + (p.y - pivotWorld.y) * ratio;
+    p.z = pivotWorld.z + (p.z - pivotWorld.z) * ratio;
+    this.worldObj.scale.setScalar(clamped);
+    return clamped;
   }
 
   /**
    * Exact VRiemann WebXR targetRaySpace extraction.
-   * Reads A-Frame laser-controls' raycaster.data.{origin, direction} (populated with
-   * Meta Quest Touch Plus's true pointing axis) and transforms by el.object3D.matrixWorld.
-   * Used identically for beam rendering, UI hit testing, panel grabbing, and trajectory picking.
+   * Used identically for beam rendering, UI hit testing, panel grabbing, airport hover, and trajectory picking.
    */
   getControllerRay(hand) {
     const el = hand === 'left' ? this.lcEl : this.rcEl;
     if (!el || !el.object3D) return null;
     el.object3D.updateWorldMatrix(true, false);
     const rc = el.components && el.components.raycaster && el.components.raycaster.data;
-    const lo = rc && rc.origin
-      ? new this.THREE.Vector3(rc.origin.x, rc.origin.y, rc.origin.z)
-      : new this.THREE.Vector3(0, 0, 0);
-    const ld = rc && rc.direction
-      ? new this.THREE.Vector3(rc.direction.x, rc.direction.y, rc.direction.z)
-      : new this.THREE.Vector3(0, 0, -1);
+    const lo =
+      rc && rc.origin
+        ? new this.THREE.Vector3(rc.origin.x, rc.origin.y, rc.origin.z)
+        : new this.THREE.Vector3(0, 0, 0);
+    const ld =
+      rc && rc.direction
+        ? new this.THREE.Vector3(rc.direction.x, rc.direction.y, rc.direction.z)
+        : new this.THREE.Vector3(0, 0, -1);
 
     const origin = lo.applyMatrix4(el.object3D.matrixWorld);
     const dir = ld.transformDirection(el.object3D.matrixWorld).normalize();
@@ -233,6 +338,7 @@ export class VrControllerManager {
     const ray = rayOpt || this.getControllerRay(hand);
     if (!ray) return null;
     this.raycaster.set(ray.origin, ray.dir);
+    // intersectObjects returns hits sorted ascending by distance -> hits[0] is frontmost visible panel
     const hits = this.raycaster.intersectObjects(this.panelRig.getMeshes(), false);
     if (hits.length === 0) return null;
     const hit = hits[0];
@@ -248,7 +354,7 @@ export class VrControllerManager {
     };
   }
 
-  _updateBeamVisual(hand, ray, hitDist, hasHit) {
+  _updateBeamVisual(hand, ray, hitDist, hasHit, reticleColor = 0xffffff) {
     const beam = this.beams[hand];
     if (!beam || !beam.line.visible || !ray) return;
     const dist = Math.max(0.05, Math.min(DEFAULT_RAY_LENGTH, hitDist));
@@ -262,7 +368,14 @@ export class VrControllerManager {
     beam.line.geometry.attributes.position.needsUpdate = true;
 
     if (hasHit) {
-      beam.reticle.position.set(p[3], p[4], p[5]);
+      // Pull reticle 4 mm toward controller so it never z-fights with panel depthWrite
+      const rDist = Math.max(0.04, dist - 0.004);
+      beam.reticle.position.set(
+        ray.origin.x + ray.dir.x * rDist,
+        ray.origin.y + ray.dir.y * rDist,
+        ray.origin.z + ray.dir.z * rDist
+      );
+      beam.reticle.material.color.setHex(reticleColor);
       beam.reticle.visible = true;
     } else {
       beam.reticle.visible = false;
@@ -275,11 +388,15 @@ export class VrControllerManager {
 
     const ray = this.getControllerRay(hand);
 
-    // 1. Check spatial UI panel hit first (when panels are visible)
+    // 1. Check spatial UI panel hit first (frontmost visible surface)
     const hit = this._raycastPanel(hand, ray);
     if (hit) {
       if (hit.widget && hit.widget.type === 'drag_handle') {
-        // Remote ray-based panel grab!
+        if (this.panelRig.panelsLocked) {
+          this._pulseHaptic(hand, 0.1, 15);
+          return;
+        }
+        // Remote ray-based panel grab: preserve exact position AND orientation on grab start!
         const panel = hit.panel;
         panel.isGrabbed = true;
         panel.dirty = true;
@@ -289,16 +406,29 @@ export class VrControllerManager {
         this.draggingPanel = {
           hand,
           panel,
-          dist: Math.max(0.75, Math.min(3.5, hit.distance)),
+          dist: Math.max(0.75, Math.min(3.6, hit.distance)),
           offsetWorld,
         };
         this._pulseHaptic(hand, 0.22, 25);
         return;
       }
       if (hit.widget && hit.widget.type === 'button') {
+        if (hit.widget.disabled) {
+          this._pulseHaptic(hand, 0.08, 12);
+          return;
+        }
         hit.widget.onClick();
-        this._pulseHaptic(hand, 0.28, 30);
+        this._pulseHaptic(hand, 0.26, 28);
         this.panelRig.markDirty();
+        if (hit.widget.holdable) {
+          this.activeHold = {
+            hand,
+            widgetId: hit.widget.id,
+            panel: hit.panel,
+            elapsedMs: 0,
+            nextFireMs: HOLD_INITIAL_DELAY_MS,
+          };
+        }
         return;
       }
       if (hit.widget && hit.widget.type === 'slider') {
@@ -308,7 +438,7 @@ export class VrControllerManager {
         this.panelRig.markDirty();
         return;
       }
-      // Clicked panel background — consume without accidentally picking a flight behind the panel
+      // Clicked panel background — consume without picking anything behind the panel
       return;
     }
 
@@ -326,17 +456,45 @@ export class VrControllerManager {
       return;
     }
 
-    // 3. Single trigger in open space -> nearby airport pick or 3D trajectory pick
+    // 3. Single trigger in open space -> nearby airport pick/teleport, trajectory pick/toggle, or empty-space deselect
     if (ray) {
-      const pickedAp = this.scene.pickAirportByRay(ray.origin, ray.dir);
+      const pickedAp = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
       if (pickedAp) {
-        this._pulseHaptic(hand, 0.28, 30);
+        const curSel = this.actions.getSelectedAirport();
+        const curCode = curSel && curSel.airport ? (curSel.airport.icao_code || curSel.airport.ident) : null;
+        const targetCode = pickedAp.code;
+        // Direct teleportation: second trigger on already-selected airport OR R-Grip + Trigger!
+        if ((curCode && curCode === targetCode) || this.rightGrip) {
+          this._pulseHaptic(hand, 0.42, 55);
+          this.actions.clearSelectedAirport();
+          this.actions.selectAirport(targetCode);
+        } else {
+          this.actions.selectNearbyAirportItem(pickedAp.item);
+          this._pulseHaptic(hand, 0.28, 30);
+        }
         this.panelRig.markDirty();
         return;
       }
-      const picked = this.scene.pickByRay(ray.origin, ray.dir, true);
+
+      const picked = this.scene.pickByRay(ray.origin, ray.dir, false);
       if (picked) {
-        this._pulseHaptic(hand, 0.32, 40);
+        // Clicking the already-selected trajectory again deselects it!
+        if (picked.segIdx === this.scene.selectedSegIdx) {
+          this.actions.clearSelection();
+          this._pulseHaptic(hand, 0.18, 22);
+        } else if (this.scene.onSelectSegment) {
+          this.scene.onSelectSegment(picked.segIdx, this.scene.dataset.segments[picked.segIdx]);
+          this._pulseHaptic(hand, 0.32, 40);
+        }
+        this.panelRig.markDirty();
+        return;
+      }
+
+      // Clicking empty space clears any active selection immediately!
+      if (this.scene.selectedSegIdx >= 0 || this.actions.getSelectedAirport()) {
+        this.actions.clearSelection();
+        this.actions.clearSelectedAirport();
+        this._pulseHaptic(hand, 0.14, 18);
         this.panelRig.markDirty();
       }
     }
@@ -355,6 +513,9 @@ export class VrControllerManager {
     if (this.draggingSlider && this.draggingSlider.hand === hand) {
       this.draggingSlider = null;
     }
+    if (this.activeHold && this.activeHold.hand === hand) {
+      this.activeHold = null;
+    }
     if (!this.leftTrigger || !this.rightTrigger) {
       this.twoTrigState = null;
     }
@@ -371,6 +532,7 @@ export class VrControllerManager {
       this.twoGripState = {
         startDist: Math.max(0.08, this.tmpA.distanceTo(this.tmpB)),
         startScale: this.worldObj.scale.x,
+        pivotWorld: this.tmpA.clone().add(this.tmpB).multiplyScalar(0.5),
       };
     } else if (hand === 'left' && this.lcEl) {
       this.lcEl.object3D.getWorldPosition(this.tmpA);
@@ -397,68 +559,132 @@ export class VrControllerManager {
     const dtSec = Math.min(dtMs * 0.001, 0.1);
     const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
 
-    // 1. Raycast both controllers using exact targetRaySpace and update single world-space beams
+    // 0. Check Hold-A layout reset recovery
+    if (this.aButtonHold && !this.aButtonHold.firedReset) {
+      this.aButtonHold.elapsedMs += dtMs;
+      if (this.aButtonHold.elapsedMs >= A_HOLD_RESET_MS) {
+        this.aButtonHold.firedReset = true;
+        this.resetPanelLayout();
+        this._pulseHaptic('right', 0.45, 65);
+      }
+    }
+
+    // 1. Raycast BOTH controllers simultaneously (never let either laser pass through panels!)
     const rayL = this.getControllerRay('left');
     const rayR = this.getControllerRay('right');
-    let hoverWidget = null;
+    const panelHitL = this._raycastPanel('left', rayL);
+    const panelHitR = this._raycastPanel('right', rayR);
 
+    let hoverWidget = null;
+    let hoveredAirport = null;
+
+    // Handle active remote panel drag (smooth roll-free observer-facing orientation)
     if (this.draggingPanel) {
       const dp = this.draggingPanel;
       const dragRay = dp.hand === 'left' ? rayL : rayR;
       const stick = dp.hand === 'left' ? this.leftStick : this.rightStick;
       if (dragRay) {
-        // Thumbstick Y adjusts panel distance smoothly while grabbing
-        if (Math.abs(stick.y) > 0.2) {
-          dp.dist = Math.max(0.75, Math.min(3.5, dp.dist - stick.y * 1.4 * dtSec));
+        if (Math.abs(stick.y) > this.navSettings.deadzone) {
+          dp.dist = Math.max(0.75, Math.min(3.6, dp.dist - stick.y * 1.4 * dtSec));
         }
-        const targetWorld = dragRay.origin.clone()
+        const targetWorld = dragRay.origin
+          .clone()
           .addScaledVector(dragRay.dir, dp.dist)
           .add(dp.offsetWorld);
+
         this.panelRig.root.updateMatrixWorld(true);
         const localPos = this.panelRig.root.worldToLocal(targetWorld.clone());
         dp.panel.mesh.position.copy(localPos);
 
-        // Keep grabbed panel facing the observer comfortably
-        const camPos = new this.THREE.Vector3();
-        camObj.getWorldPosition(camPos);
-        const camLocal = this.panelRig.root.worldToLocal(camPos);
-        dp.panel.mesh.lookAt(camLocal);
-
-        this._updateBeamVisual(dp.hand, dragRay, dp.dist, true);
+        // Smoothly orient panel toward observer's head in world space, converted cleanly to root local space
+        const headWorld = new this.THREE.Vector3();
+        camObj.getWorldPosition(headWorld);
+        const rootWorldQuat = new this.THREE.Quaternion();
+        this.panelRig.root.getWorldQuaternion(rootWorldQuat);
+        const targetLocalQuat = computeObserverFacingLocalQuat(
+          this.THREE,
+          targetWorld,
+          headWorld,
+          rootWorldQuat,
+          0.52
+        );
+        const rotLerp = 1.0 - Math.exp(-10.0 * dtSec);
+        dp.panel.mesh.quaternion.slerp(targetLocalQuat, rotLerp);
       }
-      const otherHand = dp.hand === 'left' ? 'right' : 'left';
-      const otherRay = dp.hand === 'left' ? rayR : rayL;
-      this._updateBeamVisual(otherHand, otherRay, DEFAULT_RAY_LENGTH, false);
-    } else if (this.draggingSlider) {
+    }
+
+    // Handle active slider drag
+    if (this.draggingSlider) {
       const ds = this.draggingSlider;
-      const sRay = ds.hand === 'left' ? rayL : rayR;
-      const hit = this._raycastPanel(ds.hand, sRay);
+      const hit = ds.hand === 'left' ? panelHitL : panelHitR;
       if (hit && hit.widget && hit.widget.id === ds.widget.id) {
         hit.widget.onChange(hit.frac);
         this.panelRig.markDirty();
         hoverWidget = hit.widget;
       }
-      this._updateBeamVisual(ds.hand, sRay, hit ? hit.distance : DEFAULT_RAY_LENGTH, !!hit);
-      const otherHand = ds.hand === 'left' ? 'right' : 'left';
-      const otherRay = ds.hand === 'left' ? rayR : rayL;
-      this._updateBeamVisual(otherHand, otherRay, DEFAULT_RAY_LENGTH, false);
-    } else {
-      const hitR = this._raycastPanel('right', rayR);
-      const hitL = this._raycastPanel('left', rayL);
-      hoverWidget = (hitR && hitR.widget) || (hitL && hitL.widget) || null;
-      this._updateBeamVisual('right', rayR, hitR ? hitR.distance : DEFAULT_RAY_LENGTH, !!hitR);
-      this._updateBeamVisual('left', rayL, hitL ? hitL.distance : DEFAULT_RAY_LENGTH, !!hitL);
     }
-    this.panelRig.setHover(hoverWidget);
 
-    // 2. Two-hand grip world scaling / 1-hand diorama grab (separated from panel grab)
+    // Handle press-and-hold numeric button repeat
+    if (this.activeHold) {
+      const ah = this.activeHold;
+      const hit = ah.hand === 'left' ? panelHitL : panelHitR;
+      if (!hit || !hit.widget || hit.widget.id !== ah.widgetId || hit.widget.disabled) {
+        this.activeHold = null;
+      } else {
+        ah.elapsedMs += dtMs;
+        if (ah.elapsedMs >= ah.nextFireMs) {
+          ah.nextFireMs += HOLD_REPEAT_INTERVAL_MS;
+          hit.widget.onClick();
+          this._pulseHaptic(ah.hand, 0.12, 14);
+          this.panelRig.markDirty();
+        }
+      }
+    }
+
+    // Update BOTH laser beams independently so neither controller passes through panels or airports
+    for (const [hand, ray, pHit] of [
+      ['right', rayR, panelHitR],
+      ['left', rayL, panelHitL],
+    ]) {
+      if (this.draggingPanel && this.draggingPanel.hand === hand) {
+        this._updateBeamVisual(hand, ray, this.draggingPanel.dist, true, 0xfbbf24);
+        continue;
+      }
+      if (pHit) {
+        if (!hoverWidget && pHit.widget) hoverWidget = pHit.widget;
+        this._updateBeamVisual(hand, ray, pHit.distance, true, 0xffffff);
+      } else if (ray) {
+        // Check interactive nearby airport target in open space for hover highlight & laser termination
+        const apHit = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
+        if (apHit) {
+          if (!hoveredAirport) hoveredAirport = apHit;
+          this._updateBeamVisual(hand, ray, apHit.distance, true, 0x38bdf8);
+        } else {
+          this._updateBeamVisual(hand, ray, DEFAULT_RAY_LENGTH, false);
+        }
+      }
+    }
+
+    this.panelRig.setHover(hoverWidget);
+    this.scene.setHoveredAirport(hoveredAirport ? hoveredAirport.code : null);
+
+    // 2. World scaling & diorama grab
     if (this.twoGripState && this.lcEl && this.rcEl) {
       this.lcEl.object3D.getWorldPosition(this.tmpA);
       this.rcEl.object3D.getWorldPosition(this.tmpB);
       const curDist = Math.max(0.05, this.tmpA.distanceTo(this.tmpB));
       const ratio = curDist / this.twoGripState.startDist;
-      const nextScale = Math.max(0.0018, Math.min(0.25, this.twoGripState.startScale * ratio));
-      this.worldObj.scale.setScalar(nextScale);
+      this.scaleWorldAroundPivot(this.twoGripState.startScale * ratio, this.twoGripState.pivotWorld);
+    } else if (this.rightGrip && !this.leftGrip && Math.abs(this.rightStick.y) > this.navSettings.deadzone) {
+      // R-Grip + R-Stick Y -> Continuous scene scaling around focal point 1.6 m in front of observer!
+      const ry = this._applyDeadzone(this.rightStick.y);
+      const scaleFactor = Math.exp(-ry * 1.35 * dtSec);
+      const headPos = new this.THREE.Vector3();
+      const headDir = new this.THREE.Vector3();
+      camObj.getWorldPosition(headPos);
+      camObj.getWorldDirection(headDir);
+      const pivot = headPos.addScaledVector(headDir, 1.6);
+      this.scaleWorldAroundPivot(this.worldObj.scale.x * scaleFactor, pivot);
     } else if (this.grabState && this.lcEl) {
       this.lcEl.object3D.getWorldPosition(this.tmpA);
       this.worldObj.position.set(
@@ -486,23 +712,14 @@ export class VrControllerManager {
       this.panelRig.markDirty();
     }
 
-    // 4. Configurable Comfort Navigation (disabled on stick currently adjusting panel distance)
+    // 4. Frame-rate-independent Configurable Comfort Navigation
     const cfg = this.navSettings;
-    const dead = cfg.deadzone;
     const rig = this.rigEl.object3D;
-
-    const applyDeadzone = (v) => {
-      const a = Math.abs(v);
-      if (a <= dead) return 0;
-      const norm = (a - dead) / (1 - dead);
-      // Smooth quadratic response curve for gentle micro-adjustments
-      return Math.sign(v) * norm * norm;
-    };
 
     const targetVel = this.tmpC.set(0, 0, 0);
     if (!this.draggingPanel || this.draggingPanel.hand !== 'left') {
-      const lx = applyDeadzone(this.leftStick.x);
-      const ly = applyDeadzone(this.leftStick.y);
+      const lx = this._applyDeadzone(this.leftStick.x);
+      const ly = this._applyDeadzone(this.leftStick.y);
       if (lx !== 0 || ly !== 0) {
         const fwd = new this.THREE.Vector3();
         camObj.getWorldDirection(fwd);
@@ -515,30 +732,35 @@ export class VrControllerManager {
       }
     }
 
-    // Smooth exponential acceleration & deceleration
-    const accel = 1.0 - Math.exp(-8.5 * dtSec);
-    this.moveVel.lerp(targetVel, accel);
+    if (cfg.accelMode === 'off') {
+      this.moveVel.copy(targetVel);
+    } else {
+      const rate = cfg.accelMode === 'gentle' ? 4.5 : cfg.accelMode === 'crisp' ? 14.0 : 8.0;
+      const accel = 1.0 - Math.exp(-rate * dtSec);
+      this.moveVel.lerp(targetVel, accel);
+    }
     if (this.moveVel.lengthSq() > 1e-6) {
       rig.position.addScaledVector(this.moveVel, dtSec);
     }
 
-    // Right thumbstick Y -> Elevator (with optional Floor Lock)
-    if (!this.draggingPanel || this.draggingPanel.hand !== 'right') {
-      const ry = applyDeadzone(this.rightStick.y);
+    // Right thumbstick Y -> Elevator (disabled when R-Grip is held for continuous scaling or dragging panel)
+    const rightStickFree = (!this.draggingPanel || this.draggingPanel.hand !== 'right') && !this.rightGrip;
+    if (rightStickFree) {
+      const ry = this._applyDeadzone(this.rightStick.y);
       if (ry !== 0) {
-        const minY = cfg.floorLock ? 0.0 : -3.0;
-        rig.position.y = Math.max(minY, Math.min(10.0, rig.position.y - ry * cfg.verticalSensitivity * dtSec));
+        const minY = cfg.floorLock ? 0.0 : -4.0;
+        rig.position.y = Math.max(minY, Math.min(12.0, rig.position.y - ry * cfg.verticalSensitivity * dtSec));
       }
 
-      // Right thumbstick X -> Snap 30°, Snap 45°, or Smooth Turn
+      // Right thumbstick X -> Snap 15° / 30° / 45° or Smooth Turn
       if (cfg.turnMode === 'smooth') {
-        const rx = applyDeadzone(this.rightStick.x);
+        const rx = this._applyDeadzone(this.rightStick.x);
         if (rx !== 0) {
           const radPerSec = (cfg.smoothTurnDegPerSec * Math.PI) / 180;
           rig.rotation.y -= rx * radPerSec * dtSec;
         }
       } else {
-        const snapDeg = cfg.turnMode === 'snap45' ? 45 : 30;
+        const snapDeg = cfg.turnMode === 'snap15' ? 15 : cfg.turnMode === 'snap45' ? 45 : 30;
         if (Math.abs(this.rightStick.x) > 0.65) {
           if (!this.snapLatched) {
             const stepRad = (snapDeg * Math.PI) / 180;
@@ -552,5 +774,13 @@ export class VrControllerManager {
     }
 
     this.panelRig.update();
+  }
+
+  _applyDeadzone(v) {
+    const dead = this.navSettings.deadzone;
+    const a = Math.abs(v);
+    if (a <= dead) return 0;
+    const norm = (a - dead) / (1 - dead);
+    return Math.sign(v) * norm * norm;
   }
 }

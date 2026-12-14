@@ -188,7 +188,10 @@ function updateStatsPanel() {
   if (state.lastApiStats) {
     const kb = (state.lastApiStats.payloadBytes / 1024).toFixed(1);
     const gpuMb = state.lastGpuStats ? (state.lastGpuStats.gpuBytes / (1024 * 1024)).toFixed(1) : '0.0';
-    $('stat-net').textContent = `API ${state.lastApiStats.fetchMs.toFixed(0)}ms · ${kb} KB · GPU ${gpuMb} MB · ${m.effectiveTrailStyle} · ${m.drawCalls} calls`;
+    const styleNote = m.adaptiveReduced
+      ? `${m.trailStyle}→${m.effectiveTrailStyle} (Auto)`
+      : m.effectiveTrailStyle;
+    $('stat-net').textContent = `API ${state.lastApiStats.fetchMs.toFixed(0)}ms · ${kb} KB · GPU ${gpuMb} MB · ${styleNote} · ${m.drawCalls} calls`;
   }
 }
 
@@ -358,6 +361,7 @@ function handleSelectNearbyAirport(item) {
   const ap = item.airport;
   const p = state.unitProfile;
   const code = ap.icao_code || ap.ident;
+  if (scene) scene.setSelectedAirportCode(code);
   const iata = ap.iata_code ? ` / ${ap.iata_code}` : '';
   const maxRwFt = (item.runways || []).reduce((acc, rw) => Math.max(acc, rw.length_ft || 0), 0);
   const rwText = (item.runways || []).length > 0
@@ -382,6 +386,7 @@ function handleSelectNearbyAirport(item) {
 
 function clearSelectedNearbyAirport() {
   state.selectedNearbyAirport = null;
+  if (scene) scene.setSelectedAirportCode(null);
   const panel = $('airport-inspector');
   if (panel) panel.hidden = true;
   if (vrPanels) vrPanels.markDirty();
@@ -452,7 +457,11 @@ async function loadRegionalTracks() {
 }
 
 async function handleSelectSegment(segIdx, segMeta) {
-  if (!segMeta) return;
+  if (segIdx < 0 || !segMeta) {
+    clearSelection();
+    clearSelectedNearbyAirport();
+    return;
+  }
   if (state.abortSegment) state.abortSegment.abort();
   state.abortSegment = new AbortController();
 
@@ -649,6 +658,13 @@ function bindUiEvents() {
   $('mode-select').addEventListener('change', (e) => {
     state.staticMode = e.target.value === 'static';
     scene.setTemporalParams({ staticMode: state.staticMode });
+    const playBtn = $('btn-play');
+    if (playBtn) {
+      playBtn.disabled = state.staticMode;
+      playBtn.textContent = state.staticMode ? 'Static' : state.playing ? 'Pause' : 'Play';
+    }
+    const speedSel = $('speed-select');
+    if (speedSel) speedSel.disabled = state.staticMode;
     updateClockAndScrubber();
   });
 
@@ -675,6 +691,40 @@ function bindUiEvents() {
     scene.setContextVisible(state.contextVisible);
     if (vrPanels) vrPanels.markDirty();
   });
+
+  const syncLabelCheckboxes = () => {
+    if (!scene) return;
+    const ls = scene.labelSettings;
+    if ($('labels-global-toggle')) $('labels-global-toggle').checked = ls.global;
+    if ($('labels-airports-toggle')) $('labels-airports-toggle').checked = ls.airports;
+    if ($('labels-aircraft-toggle')) $('labels-aircraft-toggle').checked = ls.aircraft;
+    if ($('labels-runways-toggle')) $('labels-runways-toggle').checked = ls.runways;
+  };
+  if ($('labels-global-toggle')) {
+    $('labels-global-toggle').addEventListener('change', (e) => {
+      scene.setLabelSettings({ global: e.target.checked });
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+  if ($('labels-airports-toggle')) {
+    $('labels-airports-toggle').addEventListener('change', (e) => {
+      scene.setLabelSettings({ airports: e.target.checked });
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+  if ($('labels-aircraft-toggle')) {
+    $('labels-aircraft-toggle').addEventListener('change', (e) => {
+      scene.setLabelSettings({ aircraft: e.target.checked });
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+  if ($('labels-runways-toggle')) {
+    $('labels-runways-toggle').addEventListener('change', (e) => {
+      scene.setLabelSettings({ runways: e.target.checked });
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+  syncLabelCheckboxes();
 
   $('intensity-slider').addEventListener('input', (e) => {
     state.intensity = Number(e.target.value);
@@ -826,6 +876,7 @@ async function boot() {
         loadNearbyAirports();
       },
       getSelectedAirport: () => state.selectedNearbyAirport,
+      selectNearbyAirportItem: (item) => handleSelectNearbyAirport(item),
       teleportSelectedAirport: () => {
         const sel = state.selectedNearbyAirport;
         if (!sel || !sel.airport) return;
@@ -874,6 +925,13 @@ async function boot() {
       setStaticMode: (isStatic) => {
         state.staticMode = isStatic;
         $('mode-select').value = isStatic ? 'static' : 'replay';
+        const playBtn = $('btn-play');
+        if (playBtn) {
+          playBtn.disabled = isStatic;
+          playBtn.textContent = isStatic ? 'Static' : state.playing ? 'Pause' : 'Play';
+        }
+        const speedSel = $('speed-select');
+        if (speedSel) speedSel.disabled = isStatic;
         scene.setTemporalParams({ staticMode: isStatic });
         updateClockAndScrubber();
       },
@@ -913,10 +971,32 @@ async function boot() {
         $('context-toggle').checked = state.contextVisible;
         scene.setContextVisible(state.contextVisible);
       },
+      getLabelsVisible: () => scene.labelSettings.global,
+      getLabelSettings: () => scene.labelSettings,
+      toggleLabelsVisible: () => {
+        const next = scene.toggleGlobalLabels();
+        if ($('labels-global-toggle')) $('labels-global-toggle').checked = next;
+      },
+      toggleLabelCategory: (cat) => {
+        scene.toggleLabelCategory(cat);
+        const el = $(`labels-${cat}-toggle`);
+        if (el) el.checked = scene.labelSettings[cat];
+      },
+      getWorldScale: () => worldEl.object3D.scale.x,
+      getVerticalScale: () => scene.verticalScale,
       stepWorldScale: (mult) => {
         const cur = worldEl.object3D.scale.x;
-        const next = Math.max(0.0018, Math.min(0.25, cur * mult));
-        worldEl.object3D.scale.setScalar(next);
+        if (vrControls && vrControls.inVr) {
+          const camObj = camEl.getObject3D('camera') || camEl.object3D;
+          const headPos = new window.THREE.Vector3();
+          const headDir = new window.THREE.Vector3();
+          camObj.getWorldPosition(headPos);
+          camObj.getWorldDirection(headDir);
+          vrControls.scaleWorldAroundPivot(cur * mult, headPos.addScaledVector(headDir, 1.6));
+        } else {
+          const next = Math.max(0.0012, Math.min(0.85, cur * mult));
+          worldEl.object3D.scale.setScalar(next);
+        }
       },
       stepVerticalScale: (delta) => {
         const next = Math.max(0.5, Math.min(6.0, scene.verticalScale + delta));
@@ -936,20 +1016,34 @@ async function boot() {
         $('quality-select').value = preset;
       },
       getNavSettings: () => vrControls.navSettings,
+      setNavSetting: (key, val) => {
+        vrControls.navSettings[key] = val;
+        vrControls.saveNavSettings();
+      },
+      stepNavSetting: (key, delta, minV, maxV) => {
+        const cur = Number(vrControls.navSettings[key]) || 0;
+        const next = Math.max(minV, Math.min(maxV, Math.round((cur + delta) * 100) / 100));
+        vrControls.navSettings[key] = next;
+        vrControls.saveNavSettings();
+      },
+      resetNavDefaults: () => vrControls && vrControls.resetNavDefaults(),
       cycleTurnMode: () => {
-        const order = ['snap30', 'snap45', 'smooth'];
+        const order = ['snap15', 'snap30', 'snap45', 'smooth'];
         const i = order.indexOf(vrControls.navSettings.turnMode);
         vrControls.navSettings.turnMode = order[(i + 1) % order.length];
+        vrControls.saveNavSettings();
       },
       cycleMoveSensitivity: () => {
-        const order = [0.5, 1.0, 1.8];
+        const order = [0.4, 0.7, 1.1, 1.8];
         const i = order.indexOf(vrControls.navSettings.moveSensitivity);
         vrControls.navSettings.moveSensitivity = order[(i + 1) % order.length];
+        vrControls.saveNavSettings();
       },
       toggleFloorLock: () => {
         vrControls.navSettings.floorLock = !vrControls.navSettings.floorLock;
+        vrControls.saveNavSettings();
       },
-      resetPanelLayout: () => vrPanels && vrPanels.resetLayout(),
+      resetPanelLayout: () => vrControls && vrControls.resetPanelLayout(),
       recenter: () => vrControls && vrControls.recenterPanels(),
       exitVr: () => {
         if (sceneEl.is('vr-mode')) sceneEl.exitVR();
@@ -965,7 +1059,7 @@ async function boot() {
       clearSelection,
     };
 
-    vrPanels = new VrPanelRig(window.THREE, panelsEl.object3D, vrActions);
+    vrPanels = new VrPanelRig(window.THREE, panelsEl.object3D, rigEl.object3D, sceneEl.object3D, vrActions);
     vrControls = new VrControllerManager(
       window.THREE,
       sceneEl,

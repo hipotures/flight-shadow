@@ -58,7 +58,16 @@ See [m3.1-headset-feedback.md](m3.1-headset-feedback.md) for physical-headset ob
 - [x] **P1 Spatial panel manipulation & layout**: Independent remote ray-based panel grabbing via header bar, persistent/resettable layout, pitch-aware `A` recentering, and zero-overlap VR Control Deck layout.
 - [x] **P1 Comfort navigation**: Smooth velocity damping, deadzone, configurable speed (`0.5× / 1× / 1.8×`), `Snap 30° / Snap 45° / Smooth Turn`, and toggleable `Floor Lock`.
 - [x] **P1 Visuals & context**: Four GPU-batched trajectory styles (`Fine Lines`, `Luminous Ribbons`, `Flowing Streams`, `Spatial Tubes`) with configurable width, directional luminous comet aircraft markers, toggleable curved WGS84 geographic context + labeled OurAirports runways, world-space selected-flight callout sprite + haptics, and explicit `Loaded Window` vs. `Exposure` coverage warning + 1-click expansion.
-- [ ] Complete second physical Meta Quest 3 verification checklist on the target headset.
+- [x] Complete second physical Meta Quest 3 test (M3.2 baseline `1f24d01`: verified single laser ray, regional airports, 500 km radius, Glow, Floor Lock, Ribbons/Streams; findings captured in M3.3).
+
+## M3.3 — VR Ergonomics, Interaction, Rendering and Data Integrity (Implemented; pending physical Quest 3 acceptance)
+
+See [m3.3-headset-feedback.md](m3.3-headset-feedback.md) for physical-headset observations, confirmed root causes (including `N203DS` missing-altitude investigation), benchmarks, automated verification, and the next on-device Quest 3 checklist.
+
+- [x] **P0 Panel orientation, anchoring & occlusion**: Roll-free observer-facing grab orientation (`computeObserverFacingLocalQuat`), `Follow Observer` (default under `#rig`) vs `World Locked` anchoring, `Lock Panels`, hardware Z-buffer depth occlusion (`depthTest`/`depthWrite`), simultaneous two-controller raycasting, and reliable Recenter / Hold-`A` Reset.
+- [x] **P1 Adaptive quality, labels, selection & data integrity**: Separate requested vs effective trajectory style with hysteresis/cooldown & indicator, full preference preservation across airport changes, observer-position billboarding with decoupled bounded airport label scaling, global + per-category label toggles, airport hover/selection/direct-teleport feedback, empty-space/re-click trajectory deselection, and missing-altitude 3D gap handling (`N203DS` / `a19d84`).
+- [x] **P2 Ergonomics & visuals**: Dedicated `VR SETTINGS & COMFORT` panel, `R-Grip + R-Stick` continuous pivot scaling, `L/R-Stick` press shortcuts, press-and-hold numeric steppers with min/max indicators, shared-ring parallel-transport `Spatial Tubes`, stabilized ground-ops aircraft headings, high-contrast VR Radar Shadow mark (`/assets/flightshadow-vr.svg`), and application-wide Metric/Aviation/Imperial units.
+- [ ] Complete physical Meta Quest 3 acceptance checklist for M3.3 on the target headset.
 
 ## M4 — Multiresolution flow and larger archives
 
