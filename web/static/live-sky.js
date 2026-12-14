@@ -580,6 +580,63 @@ export class LiveSkyLayer {
     this.root.rotation.set(pitchRad, totalYawRad, 0, 'YXZ');
   }
 
+  _calStorageKey(profileId) {
+    return `flightshadow_live_cal_v1_${profileId || 'default'}`;
+  }
+
+  _saveCalibration(throttled = false) {
+    if (typeof localStorage === 'undefined' || !this.activeProfile) return;
+    const doSave = () => {
+      try {
+        const payload = {
+          yawOffsetDeg: this.calibration.yawOffsetDeg,
+          fineYawTrimDeg: this.calibration.fineYawTrimDeg,
+          pitchTrimDeg: this.calibration.pitchTrimDeg,
+          calibrated: this.calibration.calibrated,
+          landmarkName: this.calibration.landmarkName,
+          estimatedAccuracyDeg: this.calibration.estimatedAccuracyDeg,
+          savedAtMs: Date.now(),
+        };
+        localStorage.setItem(this._calStorageKey(this.activeProfile.id), JSON.stringify(payload));
+      } catch {}
+    };
+    if (throttled) {
+      if (this._calSaveTimer) clearTimeout(this._calSaveTimer);
+      this._calSaveTimer = setTimeout(doSave, 250);
+    } else {
+      if (this._calSaveTimer) {
+        clearTimeout(this._calSaveTimer);
+        this._calSaveTimer = null;
+      }
+      doSave();
+    }
+  }
+
+  _loadCalibration(profileId) {
+    if (typeof localStorage === 'undefined' || !profileId) return false;
+    try {
+      const raw = localStorage.getItem(this._calStorageKey(profileId));
+      if (!raw) return false;
+      const saved = JSON.parse(raw);
+      if (typeof saved.yawOffsetDeg !== 'number' || typeof saved.fineYawTrimDeg !== 'number') {
+        return false;
+      }
+      this.calibration.yawOffsetDeg = saved.yawOffsetDeg;
+      this.calibration.fineYawTrimDeg = saved.fineYawTrimDeg;
+      this.calibration.pitchTrimDeg = typeof saved.pitchTrimDeg === 'number' ? saved.pitchTrimDeg : 0;
+      this.calibration.calibrated = Boolean(saved.calibrated);
+      this.calibration.needsRecalibration = false;
+      this.calibration.landmarkName = saved.landmarkName || null;
+      this.calibration.estimatedAccuracyDeg =
+        typeof saved.estimatedAccuracyDeg === 'number' ? saved.estimatedAccuracyDeg : null;
+      this.applyCalibrationTransform();
+      this._emitStatus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   setCalibration(yawOffsetDeg, meta = {}) {
     this.calibration.yawOffsetDeg = yawOffsetDeg;
     this.calibration.calibrated = true;
@@ -588,12 +645,15 @@ export class LiveSkyLayer {
     if (meta.estimatedAccuracyDeg !== undefined)
       this.calibration.estimatedAccuracyDeg = meta.estimatedAccuracyDeg;
     this.applyCalibrationTransform();
+    this._saveCalibration(false);
     this._emitStatus();
   }
 
   adjustFineYaw(deltaDeg) {
     this.calibration.fineYawTrimDeg = Math.round((this.calibration.fineYawTrimDeg + deltaDeg) * 10) / 10;
+    this.calibration.calibrated = true;
     this.applyCalibrationTransform();
+    this._saveCalibration(true);
     this._emitStatus();
   }
 
@@ -603,6 +663,7 @@ export class LiveSkyLayer {
       Math.min(15, Math.round((this.calibration.pitchTrimDeg + deltaDeg) * 10) / 10),
     );
     this.applyCalibrationTransform();
+    this._saveCalibration(false);
     this._emitStatus();
   }
 
@@ -615,6 +676,9 @@ export class LiveSkyLayer {
 
   setObserverProfile(profile) {
     this.activeProfile = profile;
+    if (profile && profile.id) {
+      this._loadCalibration(profile.id);
+    }
     this._rebuildLandmarkBeacons();
     this._refreshNearestAirport();
     if (this.active) {

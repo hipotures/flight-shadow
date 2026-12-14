@@ -12,7 +12,7 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.3';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.4';
 import { FlightShadowScene } from './scene.js?v=5.3';
 import {
   UNIT_PROFILES,
