@@ -1684,8 +1684,14 @@ async function boot() {
           sel.appendChild(opt);
         }
         const savedId = selectId || localStorage.getItem('fs_live_profile_id');
+        const userCustom = [...observerProfiles]
+          .reverse()
+          .find((p) => p.source === 'phone_gps' || p.source === 'manual');
         const chosen =
-          observerProfiles.find((p) => p.id === savedId) || observerProfiles[0] || null;
+          observerProfiles.find((p) => p.id === savedId) ||
+          userCustom ||
+          observerProfiles[0] ||
+          null;
         if (chosen) {
           sel.value = chosen.id;
           applyObserverProfile(chosen);
