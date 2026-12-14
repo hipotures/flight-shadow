@@ -116,15 +116,23 @@
           </div>
         </section>
 
-        <!-- Altitude Filter -->
+        <!-- Altitude Filter & Measurement Units -->
         <section class="fs-section">
           <div class="fs-label-row">
-            <span class="fs-label">Altitude Filter (ft)</span>
+            <label class="fs-label" for="units-select">Units</label>
+            <select id="units-select" class="tm-select fs-select fs-select--compact" data-tm-tip="Measurement unit profile (persisted)">
+              <option value="metric" selected>Metric (m, km, km/h, m/s)</option>
+              <option value="aviation">Aviation (ft, NM, kt, ft/min)</option>
+              <option value="imperial">Imperial (ft, mi, mph, ft/min)</option>
+            </select>
+          </div>
+          <div class="fs-label-row">
+            <span class="fs-label" id="alt-filter-label">Altitude Filter (m)</span>
             <button id="btn-apply-filter" class="tm-btn tm-btn--sm tm-btn--primary">Apply</button>
           </div>
           <div class="fs-grid-2">
-            <input id="min-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Min ft" step="1000">
-            <input id="max-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Max ft" step="1000">
+            <input id="min-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Min m" step="500">
+            <input id="max-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Max m" step="500">
           </div>
         </section>
 
@@ -159,7 +167,7 @@
               </select>
             </div>
             <div>
-              <label class="fs-label" for="width-slider">Trail Width <span class="fs-mono" id="width-val">0.34 km</span></label>
+              <label class="fs-label" for="width-slider">Trail Width <span class="fs-mono" id="width-val">340 m</span></label>
               <input id="width-slider" class="fs-range" type="range" min="0.08" max="1.20" step="0.02" value="0.34">
             </div>
           </div>

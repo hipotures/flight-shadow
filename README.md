@@ -24,7 +24,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](do
 - `crates/fs-clickhouse`: ClickHouse DDL, RowBinary batch writers, import manifest tracking, spatial/temporal queries.
 - `crates/fs-ingest`: streaming CLI importer (`init-schema`, `import-airports`, `import-adsb`, `stats`).
 - `crates/fs-server`: Laravel Rust + Axum + Tokio HTTP API (`/health/*`, `/api/v1/airports/*`, `/api/v1/availability`, `/api/v1/tracks/regional`, `/api/v1/tracks/regional.bin`, `/api/v1/segments/{segment_id}`) and static frontend server.
-- `web/`: native ES module A-Frame / Three.js / WebXR-ready client (`index.html`, `static/{geo,api,shaders,scene,app}.js`, `static/styles.css`) with locally vendored A-Frame `1.7.0` and The Mechanics `v0.1.12`.
+- `web/`: native ES module A-Frame / Three.js / WebXR-ready client (`index.html`, `static/{geo,units,api,shaders,scene,vr-panels,vr-controls,app}.js`, `static/styles.css`, `assets/`) with locally vendored A-Frame `1.7.0` and The Mechanics `v0.1.12`. Supports persisted **Metric** (default), **Aviation**, and **Imperial** measurement unit profiles across desktop and VR interfaces.
 
 ## Planned experience
 

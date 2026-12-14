@@ -10,6 +10,23 @@ import {
 } from './api.js';
 import { haversineKm } from './geo.js';
 import { FlightShadowScene } from './scene.js';
+import {
+  UNIT_PROFILES,
+  altFromCanonicalFt,
+  altToCanonicalFt,
+  formatAltitude,
+  formatDistance,
+  formatElevation,
+  formatRadius,
+  formatRunwayLength,
+  formatSpeed,
+  formatTrailWidth,
+  formatVerticalRate,
+  getProfileMeta,
+  loadUnitProfile,
+  normalizeUnitProfile,
+  saveUnitProfile,
+} from './units.js';
 import { VrControllerManager } from './vr-controls.js';
 import { VrPanelRig } from './vr-panels.js';
 
@@ -34,6 +51,7 @@ const state = {
   colorMode: 0,
   trailStyle: 'ribbons',
   trailWidthKm: 0.34,
+  unitProfile: loadUnitProfile(),
   contextVisible: true,
   nearbyMode: 'major',
   nearbyAirports: [],
@@ -43,6 +61,7 @@ const state = {
   lastApiStats: null,
   lastGpuStats: null,
   selectedSegment: null,
+  selectedSegmentContext: null,
   selectedInspectorText: '',
   vrPreview: false,
   abortTracks: null,
@@ -173,16 +192,118 @@ function updateStatsPanel() {
   }
 }
 
+function renderAirportSubtitleAndCoords() {
+  if (!state.airport) return;
+  const icao = state.airport.icao_code || state.airport.ident;
+  const iata = state.airport.iata_code ? ` / ${state.airport.iata_code}` : '';
+  $('airport-subtitle').textContent = `${icao}${iata}`;
+  const maxRwFt = (state.runways || []).reduce((acc, rw) => Math.max(acc, rw.length_ft || 0), 0);
+  const rwText = state.runways.length > 0
+    ? `${state.runways.length} rwy${maxRwFt > 0 ? ' (max ' + formatRunwayLength(maxRwFt, state.unitProfile) + ')' : ''}`
+    : '0 rwy';
+  $('airport-coords').textContent = `${state.airport.name} · ${state.airport.latitude_deg.toFixed(4)}°, ${state.airport.longitude_deg.toFixed(4)}° · ${formatElevation(state.airport.elevation_ft, state.unitProfile)} · ${rwText}`;
+}
+
+function renderSelectedTrajectoryInspector() {
+  const ctx = state.selectedSegmentContext;
+  if (!ctx) return;
+  const { data, segMeta, maxDistKm, maxAltFt, latestGsKt, latestVrateFpm, latencyMs } = ctx;
+  const p = state.unitProfile;
+  const ac = data.aircraft || {};
+  const cs = (data.segment.callsigns && data.segment.callsigns.length > 0)
+    ? data.segment.callsigns.join(', ')
+    : '—';
+  const partial = [];
+  if (data.coverage_disclosure?.touches_dataset_start) partial.push('start boundary');
+  if (data.coverage_disclosure?.touches_dataset_end) partial.push('end boundary');
+  const coverageNote = partial.length > 0 ? `Partial (touches ${partial.join(' & ')})` : 'Complete within imported day';
+
+  const calloutTitle = cs !== '—' ? cs : data.segment.aircraft_id.toUpperCase();
+  const calloutSub = `${ac.aircraft_type || data.segment.aircraft_id.toUpperCase()} · ${maxAltFt != null ? formatAltitude(maxAltFt, p) : 'GND'} · ${formatDistance(maxDistKm, p, 0)}`;
+  if (scene) scene.setSelectedCallout(calloutTitle, calloutSub);
+
+  const inspectorText = [
+    `Callsign: ${cs}`,
+    `ICAO:     ${data.segment.aircraft_id.toUpperCase()}  Type: ${ac.aircraft_type || '—'}`,
+    `Reg:      ${ac.registration || '—'}`,
+    `Max Alt:  ${maxAltFt != null ? formatAltitude(maxAltFt, p) : '—'}  GS: ${formatSpeed(latestGsKt, p)}`,
+    `V/Rate:   ${formatVerticalRate(latestVrateFpm, p)}`,
+    `Points:   ${segMeta.count} regional → ${data.segment.point_count} full`,
+    `Extent:   ${formatDistance(maxDistKm, p)} from anchor`,
+    `Start:    ${formatUtcTimestamp(data.segment.start_ms)}`,
+    `End:      ${formatUtcTimestamp(data.segment.end_ms)}`,
+    `Coverage: ${coverageNote}`,
+    `Query:    ${latencyMs.toFixed(0)} ms`,
+  ].join('\n');
+  state.selectedInspectorText = inspectorText;
+  const body = $('inspector-body');
+  if (body) body.textContent = inspectorText;
+}
+
+function applyUnitProfileToUi(prevProfile = null) {
+  const p = state.unitProfile;
+  const meta = getProfileMeta(p);
+
+  const sel = $('units-select');
+  if (sel) sel.value = p;
+
+  // Update radius dropdown labels while keeping canonical km option values
+  const radSel = $('radius-select');
+  if (radSel) {
+    for (const opt of radSel.options) {
+      const km = Number(opt.value);
+      if (Number.isFinite(km)) opt.textContent = formatRadius(km, p);
+    }
+  }
+
+  // Update altitude filter labels/placeholders and preserve physical values when switching profiles
+  const altLabel = $('alt-filter-label');
+  if (altLabel) altLabel.textContent = `Altitude Filter (${meta.altUnit})`;
+  const minIn = $('min-alt-input');
+  const maxIn = $('max-alt-input');
+  if (minIn && maxIn) {
+    if (prevProfile && prevProfile !== p) {
+      if (minIn.value.trim() !== '') {
+        const ft = altToCanonicalFt(Number(minIn.value), prevProfile);
+        if (ft != null) minIn.value = String(Math.round(altFromCanonicalFt(ft, p)));
+      }
+      if (maxIn.value.trim() !== '') {
+        const ft = altToCanonicalFt(Number(maxIn.value), prevProfile);
+        if (ft != null) maxIn.value = String(Math.round(altFromCanonicalFt(ft, p)));
+      }
+    }
+    minIn.placeholder = `Min ${meta.altUnit}`;
+    maxIn.placeholder = `Max ${meta.altUnit}`;
+    minIn.step = String(meta.altStep);
+    maxIn.step = String(meta.altStep);
+  }
+
+  // Update trail width readout
+  const wVal = $('width-val');
+  if (wVal) wVal.textContent = formatTrailWidth(state.trailWidthKm, p);
+
+  // Refresh anchor airport, selected trajectory, selected nearby airport, 3D range badge, and VR panels
+  renderAirportSubtitleAndCoords();
+  if (state.selectedSegmentContext) renderSelectedTrajectoryInspector();
+  if (state.selectedNearbyAirport) handleSelectNearbyAirport(state.selectedNearbyAirport);
+  if (scene) scene.setUnitProfile(p);
+  if (vrPanels) vrPanels.markDirty();
+}
+
+function setUnitProfile(profile) {
+  const prev = state.unitProfile;
+  const next = saveUnitProfile(normalizeUnitProfile(profile));
+  state.unitProfile = next;
+  applyUnitProfileToUi(prev);
+}
+
 async function selectAirport(code, autoLoad = true) {
   setLoading(true, `Teleporting to ${code}…`);
   try {
     const detail = await fetchAirportDetail(code);
     state.airport = detail.airport;
     state.runways = detail.runways || [];
-    const icao = state.airport.icao_code || state.airport.ident;
-    const iata = state.airport.iata_code ? ` / ${state.airport.iata_code}` : '';
-    $('airport-subtitle').textContent = `${icao}${iata}`;
-    $('airport-coords').textContent = `${state.airport.name} · ${state.airport.latitude_deg.toFixed(4)}°, ${state.airport.longitude_deg.toFixed(4)}° · ${state.airport.elevation_ft ?? '—'} ft · ${state.runways.length} rwy`;
+    renderAirportSubtitleAndCoords();
 
     scene.setAirportReference(state.airport, state.runways, state.radiusKm);
     scene.setCameraPreset('fountain', state.radiusKm);
@@ -235,17 +356,22 @@ function handleSelectNearbyAirport(item) {
   if (!item || !item.airport) return;
   state.selectedNearbyAirport = item;
   const ap = item.airport;
+  const p = state.unitProfile;
   const code = ap.icao_code || ap.ident;
   const iata = ap.iata_code ? ` / ${ap.iata_code}` : '';
+  const maxRwFt = (item.runways || []).reduce((acc, rw) => Math.max(acc, rw.length_ft || 0), 0);
+  const rwText = (item.runways || []).length > 0
+    ? `${item.runways.length} active${maxRwFt > 0 ? ' (max ' + formatRunwayLength(maxRwFt, p) + ')' : ''}`
+    : '0 active';
   const body = $('airport-inspector-body');
   if (body) {
     body.textContent = [
       `Code:      ${code}${iata}`,
       `Name:      ${ap.name}`,
       `Type:      ${(ap.airport_type || '').replace('_', ' ')}`,
-      `Distance:  ${item.distance_km.toFixed(1)} km from anchor`,
-      `Elevation: ${ap.elevation_ft != null ? ap.elevation_ft + ' ft' : '—'}`,
-      `Runways:   ${(item.runways || []).length} active`,
+      `Distance:  ${formatDistance(item.distance_km, p)} from anchor`,
+      `Elevation: ${formatElevation(ap.elevation_ft, p)}`,
+      `Runways:   ${rwText}`,
       `Location:  ${ap.municipality || '—'} (${ap.iso_country || '—'})`,
     ].join('\n');
   }
@@ -268,7 +394,7 @@ async function loadRegionalTracks() {
 
   const { startMs, endMs } = getWindowBoundsMs();
   const maxPoints = state.windowWidthSec >= 43200 ? 1000000 : 500000;
-  setLoading(true, `Fetching ${state.airport.icao_code || state.airport.ident} (${state.radiusKm} km)…`);
+  setLoading(true, `Fetching ${state.airport.icao_code || state.airport.ident} (${formatRadius(state.radiusKm, state.unitProfile)})…`);
 
   try {
     const ds = await fetchRegionalTracksBin(
@@ -345,8 +471,10 @@ async function handleSelectSegment(segIdx, segMeta) {
     state.selectedSegment = data;
     scene.setSelectedFullRoute(data.segment);
 
-    let maxDist = 0;
+    let maxDistKm = 0;
     let maxAltFt = null;
+    let latestGsKt = null;
+    let latestVrateFpm = null;
     if (state.airport && data.segment.points) {
       for (const p of data.segment.points) {
         const d = haversineKm(
@@ -355,38 +483,24 @@ async function handleSelectSegment(segIdx, segMeta) {
           p.latitude_e6 * 1e-6,
           p.longitude_e6 * 1e-6
         );
-        if (d > maxDist) maxDist = d;
+        if (d > maxDistKm) maxDistKm = d;
         const a = p.baro_alt_ft ?? p.geom_alt_ft;
         if (a != null && (maxAltFt == null || a > maxAltFt)) maxAltFt = a;
+        if (p.ground_speed_kt != null) latestGsKt = p.ground_speed_kt;
+        if (p.vertical_rate_fpm != null) latestVrateFpm = p.vertical_rate_fpm;
       }
     }
 
-    const ac = data.aircraft || {};
-    const cs = (data.segment.callsigns && data.segment.callsigns.length > 0)
-      ? data.segment.callsigns.join(', ')
-      : '—';
-    const partial = [];
-    if (data.coverage_disclosure?.touches_dataset_start) partial.push('start boundary');
-    if (data.coverage_disclosure?.touches_dataset_end) partial.push('end boundary');
-    const coverageNote = partial.length > 0 ? `Partial (touches ${partial.join(' & ')})` : 'Complete within imported day';
-
-    const calloutTitle = cs !== '—' ? cs : data.segment.aircraft_id.toUpperCase();
-    const calloutSub = `${ac.aircraft_type || data.segment.aircraft_id.toUpperCase()} · ${maxAltFt != null ? Math.round(maxAltFt).toLocaleString() + ' ft' : 'GND'} · ${maxDist.toFixed(0)} km`;
-    scene.setSelectedCallout(calloutTitle, calloutSub);
-
-    const inspectorText = [
-      `Callsign: ${cs}`,
-      `ICAO:     ${data.segment.aircraft_id.toUpperCase()}  Type: ${ac.aircraft_type || '—'}`,
-      `Reg:      ${ac.registration || '—'}`,
-      `Points:   ${segMeta.count} regional → ${data.segment.point_count} full`,
-      `Extent:   ${maxDist.toFixed(1)} km from anchor`,
-      `Start:    ${formatUtcTimestamp(data.segment.start_ms)}`,
-      `End:      ${formatUtcTimestamp(data.segment.end_ms)}`,
-      `Coverage: ${coverageNote}`,
-      `Query:    ${latencyMs.toFixed(0)} ms`,
-    ].join('\n');
-    state.selectedInspectorText = inspectorText;
-    body.textContent = inspectorText;
+    state.selectedSegmentContext = {
+      data,
+      segMeta,
+      maxDistKm,
+      maxAltFt,
+      latestGsKt,
+      latestVrateFpm,
+      latencyMs,
+    };
+    renderSelectedTrajectoryInspector();
     if (vrPanels) vrPanels.markDirty();
   } catch (err) {
     if (err.name !== 'AbortError') {
@@ -397,6 +511,7 @@ async function handleSelectSegment(segIdx, segMeta) {
 
 function clearSelection() {
   state.selectedSegment = null;
+  state.selectedSegmentContext = null;
   state.selectedInspectorText = '';
   if (scene) {
     scene.setSelectedSegmentIndex(-1);
@@ -518,11 +633,16 @@ function bindUiEvents() {
   });
   startSlider.addEventListener('change', () => loadRegionalTracks());
 
+  $('units-select').addEventListener('change', (e) => {
+    setUnitProfile(e.target.value);
+  });
+
   $('btn-apply-filter').addEventListener('click', () => {
     const minV = $('min-alt-input').value.trim();
     const maxV = $('max-alt-input').value.trim();
-    state.minAltFt = minV === '' ? null : Number(minV);
-    state.maxAltFt = maxV === '' ? null : Number(maxV);
+    // Convert user-facing display units into canonical feet for the API
+    state.minAltFt = minV === '' ? null : Math.round(altToCanonicalFt(Number(minV), state.unitProfile));
+    state.maxAltFt = maxV === '' ? null : Math.round(altToCanonicalFt(Number(maxV), state.unitProfile));
     loadRegionalTracks();
   });
 
@@ -546,7 +666,7 @@ function bindUiEvents() {
 
   $('width-slider').addEventListener('input', (e) => {
     state.trailWidthKm = Number(e.target.value);
-    $('width-val').textContent = `${state.trailWidthKm.toFixed(2)} km`;
+    $('width-val').textContent = formatTrailWidth(state.trailWidthKm, state.unitProfile);
     scene.setTrailWidth(state.trailWidthKm);
   });
 
@@ -779,9 +899,14 @@ async function boot() {
       stepTrailWidth: (delta) => {
         state.trailWidthKm = Math.max(0.08, Math.min(1.2, state.trailWidthKm + delta));
         $('width-slider').value = String(state.trailWidthKm);
-        $('width-val').textContent = `${state.trailWidthKm.toFixed(2)} km`;
+        $('width-val').textContent = formatTrailWidth(state.trailWidthKm, state.unitProfile);
         scene.setTrailWidth(state.trailWidthKm);
       },
+      cycleUnitProfile: () => {
+        const idx = UNIT_PROFILES.indexOf(state.unitProfile);
+        setUnitProfile(UNIT_PROFILES[(idx + 1) % UNIT_PROFILES.length]);
+      },
+      setUnitProfile,
       getContextVisible: () => scene.contextVisible,
       toggleContextVisible: () => {
         state.contextVisible = !state.contextVisible;
@@ -885,6 +1010,7 @@ async function boot() {
     worldEl.setAttribute('fs-tick', '');
 
     bindUiEvents();
+    applyUnitProfileToUi(null);
 
     window.__FS_APP__ = {
       state,
@@ -895,6 +1021,7 @@ async function boot() {
       selectAirport,
       loadRegionalTracks,
       loadNearbyAirports,
+      setUnitProfile,
       handleSelectSegment,
       handleSelectNearbyAirport,
       clearSelection,
@@ -925,8 +1052,11 @@ async function boot() {
         if (cfg.trailWidthKm != null) {
           state.trailWidthKm = cfg.trailWidthKm;
           $('width-slider').value = String(cfg.trailWidthKm);
-          $('width-val').textContent = `${cfg.trailWidthKm.toFixed(2)} km`;
+          $('width-val').textContent = formatTrailWidth(cfg.trailWidthKm, state.unitProfile);
           scene.setTrailWidth(cfg.trailWidthKm);
+        }
+        if (cfg.unitProfile != null) {
+          setUnitProfile(cfg.unitProfile);
         }
         if (cfg.contextVisible != null) {
           state.contextVisible = cfg.contextVisible;

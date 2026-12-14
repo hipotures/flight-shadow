@@ -5,6 +5,7 @@
 // and world-space selected-flight callout sprite.
 
 import { FEET_TO_METERS, LocalEnuFrame } from './geo.js';
+import { formatRadius } from './units.js';
 import {
   HEAD_FRAGMENT_SHADER,
   HEAD_VERTEX_SHADER,
@@ -134,6 +135,8 @@ export class FlightShadowScene {
     this.trailStyle = 'ribbons'; // 'lines' | 'ribbons' | 'streams' | 'tubes'
     this.effectiveTrailStyle = 'ribbons';
     this.trailWidthKm = 0.34;
+    this.unitProfile = 'metric';
+    this._lastRefArgs = null;
     this.contextVisible = true;
     this.qualityPreset = 'auto';
     this.vertexStride = 1;
@@ -366,6 +369,14 @@ export class FlightShadowScene {
     this.contextGroup.visible = this.contextVisible;
   }
 
+  setUnitProfile(profile) {
+    this.unitProfile = profile || 'metric';
+    if (this._lastRefArgs) {
+      const { airport, runways, radiusKm } = this._lastRefArgs;
+      this.setAirportReference(airport, runways, radiusKm);
+    }
+  }
+
   setCameraPreset(preset, radiusKm = 50) {
     if (preset === 'fountain') {
       this.orbitTarget.set(0, 1.8, 0);
@@ -426,6 +437,7 @@ export class FlightShadowScene {
    * geodesic lat/lon grid, curved range rings, North indicator, and OurAirports runways.
    */
   setAirportReference(airport, runways, radiusKm) {
+    this._lastRefArgs = { airport, runways, radiusKm };
     const THREE = this.THREE;
     this._disposeGroup(this.contextGroup);
     this._disposeGroup(this.runwayGroup);
@@ -573,7 +585,7 @@ export class FlightShadowScene {
 
     // 3. North (N) orientation marker & Airport Name / ICAO label on the curved ground surface
     this.frame.offsetToCurvedSurfaceKm(0, maxR * 1.03, tmpA);
-    const northSprite = makeLabelSprite(THREE, 'N', `${maxR} km`, {
+    const northSprite = makeLabelSprite(THREE, 'N', formatRadius(maxR, this.unitProfile), {
       width: 192,
       height: 88,
       fontSize: 38,

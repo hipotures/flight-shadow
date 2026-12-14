@@ -5,6 +5,15 @@
 // zero-overlap control deck layout, trajectory style/width/context controls, comfort
 // navigation settings, and explicit Loaded Window vs Trail Exposure feedback.
 
+import {
+  formatDistance,
+  formatElevation,
+  formatRadius,
+  formatRunwayLength,
+  formatTrailWidth,
+  getProfileMeta,
+} from './units.js';
+
 const SANS = '"IBM Plex Sans", system-ui, sans-serif';
 const MONO = '"IBM Plex Mono", ui-monospace, monospace';
 const PANEL_RENDER_ORDER = 100;
@@ -332,14 +341,14 @@ export class VrPanelRig {
         dx += 258;
       }
 
-      // Radius selector (10 .. 500 km)
+      // Radius selector (10 .. 500 km, formatted in active unit profile)
       drawText(c, 'SPATIAL RADIUS', 28, 748, { size: 18, color: '#94a3b8' });
       let radX = 28;
       for (const rKm of [10, 25, 50, 100, 250, 500]) {
-        p.button(c, radX, 760, 120, 48, `${rKm} km`, () => this.actions.setRadius(rKm), {
+        p.button(c, radX, 760, 120, 48, formatRadius(rKm, s.unitProfile), () => this.actions.setRadius(rKm), {
           active: s.radiusKm === rKm,
           mono: true,
-          fontSize: 18,
+          fontSize: 17,
           hoverWidget: hov,
         });
         radX += 128;
@@ -498,15 +507,22 @@ export class VrPanelRig {
       p.button(c, 682, 442, 142, 48, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), { active: ctxVis, fontSize: 17, hoverWidget: hov });
       p.button(c, 834, 442, 178, 48, nearbyLbl, () => this.actions.cycleNearbyMode(), { active: nearbyMode !== 'off', fontSize: 17, hoverWidget: hov });
 
-      // Scale, Lift, Glow & Reset Layout
-      drawText(c, 'SCALE, LIFT, GLOW & LAYOUT', 28, 524, { size: 17, color: '#94a3b8' });
-      p.button(c, 28, 536, 114, 48, 'Scale −', () => this.actions.stepWorldScale(0.8), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 150, 536, 114, 48, 'Scale +', () => this.actions.stepWorldScale(1.25), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 280, 536, 110, 48, 'Lift −', () => this.actions.stepVerticalScale(-0.5), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 398, 536, 110, 48, 'Lift +', () => this.actions.stepVerticalScale(0.5), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 524, 536, 112, 48, 'Glow −', () => this.actions.stepIntensity(-0.2), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 644, 536, 112, 48, 'Glow +', () => this.actions.stepIntensity(0.2), { fontSize: 18, hoverWidget: hov });
-      p.button(c, 780, 536, 232, 48, 'Reset Panel Layout', () => this.actions.resetPanelLayout(), { fontSize: 18, hoverWidget: hov });
+      // Scale, Lift, Glow, Units & Reset Layout
+      const unitMeta = getProfileMeta(s.unitProfile);
+      drawText(c, 'SCALE, LIFT, GLOW, UNITS & LAYOUT', 28, 524, { size: 17, color: '#94a3b8' });
+      p.button(c, 28, 536, 98, 48, 'Scale −', () => this.actions.stepWorldScale(0.8), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 134, 536, 98, 48, 'Scale +', () => this.actions.stepWorldScale(1.25), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 244, 536, 92, 48, 'Lift −', () => this.actions.stepVerticalScale(-0.5), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 344, 536, 92, 48, 'Lift +', () => this.actions.stepVerticalScale(0.5), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 448, 536, 96, 48, 'Glow −', () => this.actions.stepIntensity(-0.2), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 552, 536, 96, 48, 'Glow +', () => this.actions.stepIntensity(0.2), { fontSize: 17, hoverWidget: hov });
+      p.button(c, 662, 536, 178, 48, `Units: ${unitMeta.label}`, () => this.actions.cycleUnitProfile(), {
+        active: true,
+        mono: true,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 850, 536, 162, 48, 'Reset Layout', () => this.actions.resetPanelLayout(), { fontSize: 17, hoverWidget: hov });
 
       // Quality & Comfort Navigation row
       drawText(c, 'QUALITY (72 HZ) & COMFORT NAVIGATION', 28, 616, { size: 17, color: '#94a3b8' });
@@ -575,10 +591,11 @@ export class VrPanelRig {
       roundRect(c, 28, 118, Math.min(704, (budgetRatio / 1.5) * 704), 16, 4);
       c.fill();
 
+      const s = this.actions.getState();
       const lines = [
         `Points:     ${(m.pointCount || 0).toLocaleString()}${api.limitHit ? ' (⚠ LIMIT HIT)' : ''}  Segs: ${(m.segmentCount || 0).toLocaleString()}`,
         `Active AC:  ${r.activeHeads || 0}   Draw calls: ${r.drawCalls || 0}`,
-        `Style:      ${r.effectiveTrailStyle || 'ribbons'} (${(r.trailWidthKm || 0.34).toFixed(2)} km)  Stride: ${r.vertexStride || 1}×`,
+        `Style:      ${r.effectiveTrailStyle || 'ribbons'} (${formatTrailWidth(r.trailWidthKm || 0.34, s.unitProfile)})  Stride: ${r.vertexStride || 1}×`,
         `GPU Buffer: ${((gpu.gpuBytes || 0) / (1024 * 1024)).toFixed(1)} MB   Quality: ${r.qualityPreset || 'auto'}`,
         `API FSB1:   ${api.fetchMs ? api.fetchMs.toFixed(0) : '—'} ms  (${((api.payloadBytes || 0) / 1024).toFixed(0)} KB)`,
       ];
@@ -597,14 +614,18 @@ export class VrPanelRig {
       if (selAp) {
         const ap = selAp.airport;
         const code = ap.icao_code || ap.ident;
+        const maxRwFt = (selAp.runways || []).reduce((acc, rw) => Math.max(acc, rw.length_ft || 0), 0);
+        const rwLabel = (selAp.runways || []).length > 0
+          ? `${selAp.runways.length} active${maxRwFt > 0 ? ' (max ' + formatRunwayLength(maxRwFt, s.unitProfile) + ')' : ''}`
+          : '0 active';
         drawText(c, 'SELECTED NEARBY AIRPORT', 28, 398, { size: 24, weight: 700, color: '#38bdf8' });
         const apRows = [
           `Code:      ${code}${ap.iata_code ? ' / ' + ap.iata_code : ''}`,
           `Name:      ${(ap.name || '').slice(0, 32)}`,
           `Type:      ${(ap.airport_type || '').replace('_', ' ')}`,
-          `Distance:  ${selAp.distance_km.toFixed(1)} km from anchor`,
-          `Elevation: ${ap.elevation_ft != null ? ap.elevation_ft + ' ft' : '—'}`,
-          `Runways:   ${(selAp.runways || []).length} active`,
+          `Distance:  ${formatDistance(selAp.distance_km, s.unitProfile)} from anchor`,
+          `Elevation: ${formatElevation(ap.elevation_ft, s.unitProfile)}`,
+          `Runways:   ${rwLabel}`,
           `Country:   ${ap.iso_country || '—'}  ${ap.municipality || ''}`,
         ];
         let sy = 446;
