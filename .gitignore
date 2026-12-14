@@ -14,6 +14,10 @@
 .env
 .env.*
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Editor and OS files
 .DS_Store
 *.swp
