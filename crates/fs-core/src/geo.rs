@@ -1,6 +1,6 @@
 //! Geospatial primitives: WGS84 <-> ECEF <-> ENU, geodesic distance, and H3 spatial indexing.
 
-use h3o::{CellIndex, LatLng, Resolution};
+use h3o::{LatLng, Resolution};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
@@ -83,37 +83,51 @@ pub fn lat_lon_to_h3(lat_deg: f64, lon_deg: f64, res: Resolution) -> Option<u64>
     Some(u64::from(ll.to_cell(res)))
 }
 
-/// Compute a conservative set of H3 cells covering a circle of `radius_km` around `(lat_deg, lon_deg)`.
+/// Compute a conservative, circumradius-pruned set of H3 cells covering a circle of `radius_km`
+/// around `(lat_deg, lon_deg)`.
 ///
-/// Uses a safety margin of +1 ring beyond `ceil(radius_km / min_cell_radius_km)` so no point
-/// within `radius_km` is ever missed, including near antimeridian or pentagon distortions.
-/// Exact great-circle filtering must still be applied to candidate rows.
+/// Generates a conservative k-ring and then retains every cell whose closest possible point
+/// (center distance minus exact vertex circumradius, with a 1% + 100 m conservative safety
+/// margin for ellipsoidal vs spherical geodesic differences) falls within `radius_km`.
+/// Exact great-circle filtering is still applied to candidate rows in ClickHouse.
 pub fn h3_cells_covering_radius(
     lat_deg: f64,
     lon_deg: f64,
     radius_km: f64,
     res: Resolution,
 ) -> Vec<u64> {
-    let Some(center_u64) = lat_lon_to_h3(lat_deg, lon_deg, res) else {
+    let Ok(center_ll) = LatLng::new(lat_deg, lon_deg) else {
         return Vec::new();
     };
-    let Ok(center) = CellIndex::try_from(center_u64) else {
-        return Vec::new();
-    };
+    let center = center_ll.to_cell(res);
 
     // Approximate average hexagon edge length in km by resolution.
-    // Using a conservative inradius factor (0.75 * edge_len) ensures full coverage.
     let avg_edge_km = match res {
         Resolution::Three => 59.81,
         Resolution::Four => 22.61,
         Resolution::Five => 8.54,
         Resolution::Six => 3.23,
+        Resolution::Seven => 1.22,
         _ => 22.61,
     };
     let step_km = avg_edge_km * 1.4; // conservative distance per k-ring step
     let k = ((radius_km.max(0.0) / step_km).ceil() as u32).saturating_add(2);
+    let radius_m = radius_km.max(0.0) * 1000.0;
 
-    let cells: HashSet<u64> = center.grid_disk::<Vec<_>>(k).into_iter().map(u64::from).collect();
+    let cells: HashSet<u64> = center
+        .grid_disk::<Vec<_>>(k)
+        .into_iter()
+        .filter(|&cell| {
+            let ctr = LatLng::from(cell);
+            let outer_radius = cell
+                .boundary()
+                .iter()
+                .map(|&vertex| ctr.distance_m(vertex))
+                .fold(0.0_f64, f64::max);
+            0.99 * (center_ll.distance_m(ctr) - outer_radius) <= radius_m + 100.0
+        })
+        .map(u64::from)
+        .collect();
     let mut out: Vec<u64> = cells.into_iter().collect();
     out.sort_unstable();
     out
@@ -204,6 +218,67 @@ mod tests {
         assert!(
             (height_above_surface_m - (target_alt_m - origin_alt_m)).abs() < 1.0,
             "got {height_above_surface_m}"
+        );
+    }
+
+    #[test]
+    fn h3_circumradius_pruning_has_zero_false_negatives_and_reduces_cells() {
+        // Test EPKK, KJFK, and antimeridian NFFN at multiple radii
+        let cases = [
+            (50.077702, 19.7848, 50.0, Resolution::Four),
+            (50.077702, 19.7848, 250.0, Resolution::Four),
+            (50.077702, 19.7848, 500.0, Resolution::Four),
+            (40.639801, -73.7789, 500.0, Resolution::Four),
+            (-17.7554, 177.4434, 500.0, Resolution::Four), // Near antimeridian
+        ];
+        for (clat, clon, radius_km, res) in cases {
+            let cells: std::collections::HashSet<u64> =
+                h3_cells_covering_radius(clat, clon, radius_km, res)
+                    .into_iter()
+                    .collect();
+            assert!(!cells.is_empty());
+
+            // Sample 360 azimuths x 5 radial fractions up to exact radius_km
+            let radius_m = radius_km * 1000.0;
+            for frac in [0.25, 0.5, 0.85, 0.98, 1.0] {
+                let d_m = radius_m * frac;
+                let ang_rad = d_m / 6_371_008.8;
+                let lat1 = clat.to_radians();
+                let lon1 = clon.to_radians();
+                for az_deg in (0..360).step_by(5) {
+                    let brng = (az_deg as f64).to_radians();
+                    let lat2 = (lat1.sin() * ang_rad.cos()
+                        + lat1.cos() * ang_rad.sin() * brng.cos())
+                    .asin();
+                    let lon2 = lon1
+                        + (brng.sin() * ang_rad.sin() * lat1.cos())
+                            .atan2(ang_rad.cos() - lat1.sin() * lat2.sin());
+                    let plat = lat2.to_degrees();
+                    let mut plon = lon2.to_degrees();
+                    if plon > 180.0 {
+                        plon -= 360.0;
+                    } else if plon < -180.0 {
+                        plon += 360.0;
+                    }
+                    // Only check points whose exact Haversine distance is <= radius_m
+                    if haversine_distance_m(clat, clon, plat, plon) <= radius_m {
+                        let cell = lat_lon_to_h3(plat, plon, res).unwrap();
+                        assert!(
+                            cells.contains(&cell),
+                            "False negative at ({plat:.4}, {plon:.4}) for center ({clat}, {clon}) r={radius_km}km"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Verify meaningful cell count reduction vs unpruned k-ring at 500 km R4
+        // (old unpruned k=16 ring had 817 cells; circumradius-pruned EPKK 500 km is ~526 cells)
+        let pruned_500 = h3_cells_covering_radius(50.077702, 19.7848, 500.0, Resolution::Four);
+        assert!(
+            pruned_500.len() < 560,
+            "expected circumradius pruning to cut 500 km R4 cells below 560, got {}",
+            pruned_500.len()
         );
     }
 }

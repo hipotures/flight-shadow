@@ -7,6 +7,7 @@ use crate::rows::{
 };
 use crate::schema::{
     DDL_AIRCRAFT_METADATA, DDL_AIRPORTS, DDL_DAILY_COVERAGE_BY_SOURCE, DDL_FLOW_CELLS_HOURLY,
+    DDL_FLOW_DAILY_R4, DDL_FLOW_MONTHLY_MANIFESTS, DDL_FLOW_MONTHLY_R4_SNAPSHOT,
     DDL_IMPORT_MANIFESTS, DDL_RUNWAYS, DDL_TRACK_POINTS, ddl_create_database,
 };
 use anyhow::{Context, Result};
@@ -91,6 +92,9 @@ impl ClickHouseStore {
             DDL_IMPORT_MANIFESTS,
             DDL_DAILY_COVERAGE_BY_SOURCE,
             DDL_FLOW_CELLS_HOURLY,
+            DDL_FLOW_DAILY_R4,
+            DDL_FLOW_MONTHLY_R4_SNAPSHOT,
+            DDL_FLOW_MONTHLY_MANIFESTS,
         ] {
             self.client
                 .query(ddl)
@@ -165,11 +169,20 @@ impl ClickHouseStore {
             .bind(source_id)
             .execute()
             .await;
+        let _ = self
+            .client
+            .query("ALTER TABLE flow_daily_r4 DELETE WHERE source_id = ? SETTINGS mutations_sync = 1")
+            .bind(source_id)
+            .execute()
+            .await;
+        self.invalidate_query_cache().await;
         Ok(())
     }
 
     /// Rebuild exact per-UTC-day coverage summary rows in `daily_coverage_by_source`
     /// for a single `source_id` directly from its committed `track_points` rows.
+    /// Uses recorded observation-time bounds from `import_manifests` (when available)
+    /// to prune unrelated partitions and granules while preserving exact UTC day boundaries.
     /// Safe for retries, forced reimports, and archives spanning UTC day boundaries.
     pub async fn rebuild_daily_coverage_for_source(&self, source_id: u32) -> Result<()> {
         let (client_del, _) = self.tagged_client(None, "coverage_rebuild_delete");
@@ -181,24 +194,50 @@ impl ClickHouseStore {
             .context("clear stale daily_coverage_by_source for source_id")?;
 
         let (client_ins, _) = self.tagged_client(None, "coverage_rebuild_insert");
-        client_ins
-            .query(
-                "INSERT INTO daily_coverage_by_source \
-                 SELECT \
-                    toDate(observed_at, 'UTC') AS day_utc, \
-                    source_id, \
-                    count() AS point_count, \
-                    uniqExactState(aircraft_id) AS aircraft_state, \
-                    min(observed_at) AS min_observed_at, \
-                    max(observed_at) AS max_observed_at \
-                 FROM track_points \
-                 WHERE source_id = ? \
-                 GROUP BY day_utc, source_id",
-            )
-            .bind(source_id)
-            .execute()
-            .await
-            .context("insert daily_coverage_by_source for source_id")?;
+        if let Some((min_ms, max_ms)) = self.source_observed_bounds(source_id).await? {
+            client_ins
+                .query(
+                    "INSERT INTO daily_coverage_by_source \
+                     SELECT \
+                        toDate(observed_at, 'UTC') AS day_utc, \
+                        source_id, \
+                        count() AS point_count, \
+                        uniqExactState(aircraft_id) AS aircraft_state, \
+                        min(observed_at) AS min_observed_at, \
+                        max(observed_at) AS max_observed_at \
+                     FROM track_points \
+                     WHERE source_id = ? \
+                       AND observed_at >= fromUnixTimestamp64Milli(?, 'UTC') \
+                       AND observed_at <= fromUnixTimestamp64Milli(?, 'UTC') \
+                     GROUP BY day_utc, source_id",
+                )
+                .bind(source_id)
+                .bind(min_ms)
+                .bind(max_ms)
+                .execute()
+                .await
+                .context("insert daily_coverage_by_source for source_id (bounded)")?;
+        } else {
+            client_ins
+                .query(
+                    "INSERT INTO daily_coverage_by_source \
+                     SELECT \
+                        toDate(observed_at, 'UTC') AS day_utc, \
+                        source_id, \
+                        count() AS point_count, \
+                        uniqExactState(aircraft_id) AS aircraft_state, \
+                        min(observed_at) AS min_observed_at, \
+                        max(observed_at) AS max_observed_at \
+                     FROM track_points \
+                     WHERE source_id = ? \
+                     GROUP BY day_utc, source_id",
+                )
+                .bind(source_id)
+                .execute()
+                .await
+                .context("insert daily_coverage_by_source for source_id")?;
+        }
+        self.invalidate_query_cache().await;
         Ok(())
     }
 

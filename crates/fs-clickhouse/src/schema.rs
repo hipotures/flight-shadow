@@ -194,3 +194,96 @@ PARTITION BY toYYYYMM(hour_utc)
 ORDER BY (h3_res4, hour_utc, h3_res6, alt_band, dir_bin, source_id)
 SETTINGS index_granularity = 8192
 "#;
+
+/// Daily H3 resolution-4 directional flow aggregate table (M4.1).
+///
+/// Aggregates `flow_cells_hourly` to UTC day granularity per `source_id`, reducing 7-day
+/// 500 km R4 scans from ~441 ms to ~94 ms (~206 MiB worldwide for 7 days, ~10.7 GiB/year).
+/// Preserves `source_id`, `uniqMergeState(aircraft_state)` for exact multi-day distinct
+/// aircraft rollups, and `sum(crossing_count)` for hourly passage counts.
+pub const DDL_FLOW_DAILY_R4: &str = r#"
+CREATE TABLE IF NOT EXISTS flow_daily_r4 (
+    day_utc Date CODEC(DoubleDelta, ZSTD(3)),
+    source_id UInt32 CODEC(ZSTD(3)),
+    h3_res4 UInt64 CODEC(ZSTD(3)),
+    alt_band UInt8 CODEC(ZSTD(3)),
+    dir_bin UInt8 CODEC(ZSTD(3)),
+    observation_count UInt64 CODEC(ZSTD(3)),
+    aircraft_state AggregateFunction(uniq, String) CODEC(ZSTD(3)),
+    crossing_count UInt64 CODEC(ZSTD(3)),
+    sum_lat Float64 CODEC(ZSTD(3)),
+    sum_lon Float64 CODEC(ZSTD(3)),
+    sum_alt_m Float64 CODEC(ZSTD(3)),
+    alt_count UInt64 CODEC(ZSTD(3)),
+    sum_sin Float64 CODEC(ZSTD(3)),
+    sum_cos Float64 CODEC(ZSTD(3)),
+    dir_count UInt64 CODEC(ZSTD(3)),
+    sum_speed_kt Float64 CODEC(ZSTD(3)),
+    speed_count UInt64 CODEC(ZSTD(3)),
+    sum_vrate_fpm Float64 CODEC(ZSTD(3)),
+    vrate_count UInt64 CODEC(ZSTD(3)),
+    climb_obs UInt64 CODEC(ZSTD(3)),
+    descent_obs UInt64 CODEC(ZSTD(3)),
+    cruise_obs UInt64 CODEC(ZSTD(3)),
+    ground_obs UInt64 CODEC(ZSTD(3))
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(day_utc)
+ORDER BY (h3_res4, day_utc, alt_band, dir_bin, source_id)
+SETTINGS index_granularity = 8192
+"#;
+
+/// Published monthly approved-source H3 R4 snapshot table (M4.1).
+///
+/// Eliminates per-source row multiplication for multi-month/annual analytical queries by
+/// compacting an immutable, manifest-approved set of `source_id`s per calendar month
+/// under an explicit `revision`. Never used for arbitrary partial-month interactive windows;
+/// source-level provenance remains in `flow_daily_r4` and `import_manifests`.
+pub const DDL_FLOW_MONTHLY_R4_SNAPSHOT: &str = r#"
+CREATE TABLE IF NOT EXISTS flow_monthly_r4_snapshot (
+    month_utc Date CODEC(DoubleDelta, ZSTD(3)),
+    revision UInt64 CODEC(ZSTD(3)),
+    h3_res4 UInt64 CODEC(ZSTD(3)),
+    alt_band UInt8 CODEC(ZSTD(3)),
+    dir_bin UInt8 CODEC(ZSTD(3)),
+    observation_count UInt64 CODEC(ZSTD(3)),
+    aircraft_state AggregateFunction(uniq, String) CODEC(ZSTD(3)),
+    crossing_count UInt64 CODEC(ZSTD(3)),
+    sum_lat Float64 CODEC(ZSTD(3)),
+    sum_lon Float64 CODEC(ZSTD(3)),
+    sum_alt_m Float64 CODEC(ZSTD(3)),
+    alt_count UInt64 CODEC(ZSTD(3)),
+    sum_sin Float64 CODEC(ZSTD(3)),
+    sum_cos Float64 CODEC(ZSTD(3)),
+    dir_count UInt64 CODEC(ZSTD(3)),
+    sum_speed_kt Float64 CODEC(ZSTD(3)),
+    speed_count UInt64 CODEC(ZSTD(3)),
+    sum_vrate_fpm Float64 CODEC(ZSTD(3)),
+    vrate_count UInt64 CODEC(ZSTD(3)),
+    climb_obs UInt64 CODEC(ZSTD(3)),
+    descent_obs UInt64 CODEC(ZSTD(3)),
+    cruise_obs UInt64 CODEC(ZSTD(3)),
+    ground_obs UInt64 CODEC(ZSTD(3))
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(month_utc)
+ORDER BY (h3_res4, month_utc, revision, alt_band, dir_bin)
+SETTINGS index_granularity = 8192
+"#;
+
+/// Immutable manifest for published monthly R4 snapshots (M4.1).
+/// Tracks the exact approved `source_id` set so late-arriving data, reimports, or source
+/// deletions immediately invalidate a stale monthly snapshot revision until republished.
+pub const DDL_FLOW_MONTHLY_MANIFESTS: &str = r#"
+CREATE TABLE IF NOT EXISTS flow_monthly_manifests (
+    month_utc Date,
+    revision UInt64,
+    status LowCardinality(String),
+    approved_source_ids Array(UInt32),
+    source_count UInt32,
+    row_count UInt64,
+    published_at DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree()
+ORDER BY (month_utc, revision)
+"#;

@@ -32,6 +32,7 @@ const HEADER_SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing"
 const HEADER_BENCHMARK_RUN: HeaderName = HeaderName::from_static("x-benchmark-run");
 const HEADER_BENCHMARK_SCENARIO: HeaderName = HeaderName::from_static("x-benchmark-scenario");
 const HEADER_BENCHMARK_COMMIT: HeaderName = HeaderName::from_static("x-benchmark-commit");
+const HEADER_FLOW_AGG_LEVEL: HeaderName = HeaderName::from_static("x-flow-aggregation-level");
 
 fn sanitize_benchmark_tag(raw: Option<&HeaderValue>) -> String {
     let Some(val) = raw.and_then(|v| v.to_str().ok()) else {
@@ -951,6 +952,7 @@ struct FlowQuery {
     max_alt_ft: Option<i32>,
     source: Option<String>,
     max_cells: Option<u64>,
+    cache: Option<u8>,
 }
 
 fn default_flow_radius() -> f64 {
@@ -989,6 +991,7 @@ fn parse_flow_params(q: &FlowQuery) -> std::result::Result<FlowQueryParams, ApiE
         max_alt_ft: q.max_alt_ft,
         source: FlowSourceMode::from_str_opt(q.source.as_deref()),
         max_cells: q.max_cells.unwrap_or(6_000).clamp(100, 20_000),
+        use_cache: q.cache.map(|v| v != 0).unwrap_or(true),
     })
 }
 
@@ -1013,8 +1016,13 @@ async fn query_flow_json(
         .map_err(internal_error)?;
     let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
 
+    let agg_level = resp.source_table.clone();
     let payload = serde_json::to_value(&resp).map_err(|e| internal_error(e.into()))?;
-    json_with_observability(payload, &req_id, &qids, t0, db_ms, 0.0)
+    let mut http_resp = json_with_observability(payload, &req_id, &qids, t0, db_ms, 0.0)?;
+    if let Ok(v) = HeaderValue::from_str(&agg_level) {
+        http_resp.headers_mut().insert(HEADER_FLOW_AGG_LEVEL, v);
+    }
+    Ok(http_resp)
 }
 
 async fn query_flow_bin(
@@ -1038,6 +1046,7 @@ async fn query_flow_bin(
         .map_err(internal_error)?;
     let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
 
+    let agg_level = flow_resp.source_table.clone();
     let t_ser = Instant::now();
     let bytes = encode_fsf1(&flow_resp);
     let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
@@ -1056,6 +1065,9 @@ async fn query_flow_bin(
     )
         .into_response();
     attach_observability_headers(&mut resp, &req_id, &qids, &timings);
+    if let Ok(v) = HeaderValue::from_str(&agg_level) {
+        resp.headers_mut().insert(HEADER_FLOW_AGG_LEVEL, v);
+    }
     Ok(resp)
 }
 
@@ -1078,7 +1090,12 @@ pub async fn router(app: AppState) -> Result<Router> {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .expose_headers([HEADER_REQUEST_ID, HEADER_CH_QUERY_ID, HEADER_SERVER_TIMING]);
+        .expose_headers([
+            HEADER_REQUEST_ID,
+            HEADER_CH_QUERY_ID,
+            HEADER_SERVER_TIMING,
+            HEADER_FLOW_AGG_LEVEL,
+        ]);
 
     let api = Router::new()
         .route_service("/", ServeFile::new(web_dir.join("index.html")))

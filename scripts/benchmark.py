@@ -17,6 +17,7 @@ import concurrent.futures
 import csv
 import datetime as dt
 import gzip
+import hashlib
 import http.client
 import json
 import math
@@ -28,6 +29,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-REPORT_SCHEMA_VERSION = "1.0"
+REPORT_SCHEMA_VERSION = "1.1"
 
 DEFAULT_AIRPORTS = [
     ("EPKK", 50.0777, 19.7848),
@@ -285,6 +287,7 @@ def execute_http_request(
     query_ids: list[str] = []
     server_timing_raw = ""
     server_timing: dict[str, float] = {}
+    aggregation_level = ""
     meta: dict[str, Any] = {}
     error_msg: str | None = None
 
@@ -311,6 +314,7 @@ def execute_http_request(
         query_ids = [q.strip() for q in qids_hdr.split(",") if q.strip()]
         server_timing_raw = resp.getheader("Server-Timing") or ""
         server_timing = parse_server_timing(server_timing_raw)
+        aggregation_level = (resp.getheader("X-Flow-Aggregation-Level") or "").strip()
 
         body = gzip.decompress(raw_body) if "gzip" in content_encoding else raw_body
         if status >= 400:
@@ -321,9 +325,13 @@ def execute_http_request(
             meta = parse_fsg1_metadata(body)
         elif body[:4] == b"FSF1":
             meta = parse_fsf1_metadata(body)
+            if not aggregation_level and meta.get("source_table"):
+                aggregation_level = str(meta["source_table"])
         elif (resp.getheader("Content-Type") or "").startswith("application/json"):
             try:
                 j = json.loads(body.decode("utf-8"))
+                if not aggregation_level and isinstance(j.get("source_table"), str):
+                    aggregation_level = j["source_table"]
                 meta = {
                     "format": "json",
                     "limit_hit": bool(j.get("limit_hit", False)),
@@ -365,6 +373,7 @@ def execute_http_request(
         "query_ids": query_ids,
         "server_timing_raw": server_timing_raw,
         "server_timing": server_timing,
+        "aggregation_level": aggregation_level,
         "meta": meta,
         "limit_hit": bool(meta.get("limit_hit", False)),
     }
@@ -536,8 +545,76 @@ def capture_environment_snapshot(
                 ")"
             )
             snap["clickhouse"]["completed_adsb_sources"] = int(manifests[0]["completed_sources"]) if manifests else 0
+
+            # Aggregate storage overhead & write amplification (M4.1)
+            agg_tables = {
+                "flow_cells_hourly",
+                "flow_daily_r4",
+                "flow_monthly_r4_snapshot",
+                "flow_monthly_manifests",
+                "daily_coverage_by_source",
+            }
+            tp_bytes = next(
+                (int(t["bytes_on_disk"]) for t in tables if t.get("table") == "track_points"),
+                0,
+            )
+            agg_summary: dict[str, Any] = {}
+            agg_total_bytes = 0
+            for t in tables:
+                tname = t.get("table")
+                if tname in agg_tables:
+                    b = int(t["bytes_on_disk"])
+                    agg_total_bytes += b
+                    agg_summary[tname] = {
+                        "rows": int(t["rows"]),
+                        "disk_mib": round(b / (1024 * 1024), 2),
+                        "pct_of_track_points": round((b / tp_bytes * 100.0) if tp_bytes else 0.0, 2),
+                        "active_parts": int(t["active_parts"]),
+                    }
+            snap["clickhouse"]["aggregate_storage"] = {
+                "tables": agg_summary,
+                "total_aggregate_mib": round(agg_total_bytes / (1024 * 1024), 2),
+                "total_pct_of_track_points": round((agg_total_bytes / tp_bytes * 100.0) if tp_bytes else 0.0, 2),
+            }
+            wa_rows = ch.query_json(
+                "SELECT "
+                "  sumIf(size_in_bytes, event_type = 'NewPart') AS new_part_bytes_24h, "
+                "  sumIf(size_in_bytes, event_type = 'MergeParts') AS merge_part_bytes_24h, "
+                "  countIf(event_type = 'NewPart') AS new_parts_24h, "
+                "  countIf(event_type = 'MergeParts') AS merges_24h "
+                "FROM system.part_log "
+                "WHERE database = currentDatabase() AND event_time >= now() - INTERVAL 24 HOUR"
+            )
+            if wa_rows:
+                wa = wa_rows[0]
+                np_b = int(wa.get("new_part_bytes_24h", 0))
+                mp_b = int(wa.get("merge_part_bytes_24h", 0))
+                snap["clickhouse"]["write_amplification_24h"] = {
+                    "new_parts": int(wa.get("new_parts_24h", 0)),
+                    "merges": int(wa.get("merges_24h", 0)),
+                    "new_part_mib": round(np_b / (1024 * 1024), 2),
+                    "merge_part_mib": round(mp_b / (1024 * 1024), 2),
+                    "merge_to_insert_ratio": round((mp_b / np_b) if np_b > 0 else 0.0, 3),
+                }
         except Exception as e:
             snap["clickhouse"]["error"] = str(e)
+
+    # Compute deterministic dataset_identity
+    avail_days_list = sorted(
+        d["day_utc"] for d in snap.get("availability", {}).get("days", []) if isinstance(d, dict) and "day_utc" in d
+    )
+    tp_rows_count = 0
+    for t in snap.get("clickhouse", {}).get("tables", []):
+        if t.get("table") == "track_points":
+            tp_rows_count = int(t.get("rows", 0))
+    ds_payload = {
+        "track_points_rows": tp_rows_count,
+        "completed_adsb_sources": snap.get("clickhouse", {}).get("completed_adsb_sources", 0),
+        "available_days": avail_days_list,
+    }
+    ds_hash = hashlib.sha256(json.dumps(ds_payload, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    snap["dataset_identity"] = {**ds_payload, "sha256_short": ds_hash}
+    snap["benchmark_client_commit"] = f"{local_sha}-dirty" if local_dirty else local_sha
 
     return snap
 
@@ -568,10 +645,15 @@ def build_workload(
 ) -> tuple[str, list[WorkloadOp]]:
     """
     Build a deterministic ordered list of HTTP API operations.
-    Returns `(workload_family, ops)` where `workload_family` is `'fixed'` or `'scaling'`.
+    Returns `(workload_family, ops)` where `workload_family` is `'fixed'`,
+    `'scaling'`, `'scaling-7d'`, `'scaling-14d'`, `'scaling-30d'`,
+    `'concurrent-rebuild'`, or `'concurrent-import'`.
     """
     rng = random.Random(seed)
-    family = "scaling" if profile == "scaling" else "fixed"
+    if profile in ("scaling", "scaling-7d", "scaling-14d", "scaling-30d", "concurrent-rebuild", "concurrent-import"):
+        family = profile
+    else:
+        family = "fixed"
     ops: list[WorkloadOp] = []
 
     day_start = f"{fixed_date}T00:00:00Z"
@@ -629,28 +711,47 @@ def build_workload(
     for name, ep, path, ap, ph in tile_cases:
         ops.append(WorkloadOp("geographic_context", name, ep, path, airport=ap, cache_phase=ph))
 
-    # 7. M4 Flow Analysis (Streams, Corridors, Vector Fields, Multiresolution)
+    # 7. M4 Flow Analysis (Streams, Corridors, Vector Fields, Multiresolution — explicit first-execution vs cached)
     ops.extend([
-        WorkloadOp("m4_flow_analysis", "flow_epkk_100km_24h_r6_bin", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={day_start}&end={day_end}&h3_res=6", airport="EPKK", radius_km=100, window_label="24h"),
-        WorkloadOp("m4_flow_analysis", "flow_egll_250km_24h_r5_bin", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start={day_start}&end={day_end}&h3_res=5", airport="EGLL", radius_km=250, window_label="24h"),
-        WorkloadOp("m4_flow_analysis", "flow_kjfk_500km_24h_r4_bin", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={day_start}&end={day_end}&h3_res=4", airport="KJFK", radius_km=500, window_label="24h"),
-        WorkloadOp("m4_flow_analysis", "flow_epkk_50km_24h_r7_json", "/api/v1/flow", f"/api/v1/flow?lat=50.0777&lon=19.7848&radius_km=50&start={day_start}&end={day_end}&h3_res=7", airport="EPKK", radius_km=50, window_label="24h"),
+        WorkloadOp("m4_flow_analysis", "flow_epkk_100km_24h_r6_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={day_start}&end={day_end}&h3_res=6&cache=0", airport="EPKK", radius_km=100, window_label="24h", cache_phase="uncached"),
+        WorkloadOp("m4_flow_analysis", "flow_epkk_100km_24h_r6_cached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={day_start}&end={day_end}&h3_res=6&cache=1", airport="EPKK", radius_km=100, window_label="24h", cache_phase="cached"),
+        WorkloadOp("m4_flow_analysis", "flow_egll_250km_24h_r5_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start={day_start}&end={day_end}&h3_res=5&cache=0", airport="EGLL", radius_km=250, window_label="24h", cache_phase="uncached"),
+        WorkloadOp("m4_flow_analysis", "flow_egll_250km_24h_r5_cached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start={day_start}&end={day_end}&h3_res=5&cache=1", airport="EGLL", radius_km=250, window_label="24h", cache_phase="cached"),
+        WorkloadOp("m4_flow_analysis", "flow_kjfk_500km_24h_r4_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={day_start}&end={day_end}&h3_res=4&cache=0", airport="KJFK", radius_km=500, window_label="24h", cache_phase="uncached"),
+        WorkloadOp("m4_flow_analysis", "flow_kjfk_500km_24h_r4_cached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={day_start}&end={day_end}&h3_res=4&cache=1", airport="KJFK", radius_km=500, window_label="24h", cache_phase="cached"),
+        WorkloadOp("m4_flow_analysis", "flow_epkk_50km_24h_r7_json", "/api/v1/flow", f"/api/v1/flow?lat=50.0777&lon=19.7848&radius_km=50&start={day_start}&end={day_end}&h3_res=7&cache=0", airport="EPKK", radius_km=50, window_label="24h", cache_phase="uncached"),
     ])
 
-    # 8. Historical Navigation & Scaling Workloads (uses full available multi-day archive)
+    # 8. Historical Navigation & Scaling Workloads (separate 7d / 14d / 30d profiles)
     if available_days:
         sorted_days = sorted(available_days)
-        if profile in ("full", "scaling", "mixed"):
+        if profile in ("full", "scaling", "scaling-7d", "scaling-14d", "scaling-30d", "mixed"):
             for d in sorted_days[: min(7, len(sorted_days))]:
                 ops.append(WorkloadOp("historical_navigation", f"epkk_50km_1h_{d}", "/api/v1/tracks/regional.bin", f"/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start={d}T12:00:00Z&end={d}T13:00:00Z&max_points=500000", airport="EPKK", radius_km=50, window_label="1h"))
-        if profile == "scaling" and len(sorted_days) >= 2:
-            span_start = f"{sorted_days[0]}T00:00:00Z"
-            span_end = (dt.date.fromisoformat(sorted_days[-1]) + dt.timedelta(days=1)).isoformat() + "T00:00:00Z"
-            span_label = f"{len(sorted_days)}d"
+        scaling_days_map = {
+            "scaling-7d": 7,
+            "scaling-14d": 14,
+            "scaling-30d": 30,
+        }
+        if profile in scaling_days_map or (profile == "scaling" and len(sorted_days) >= 2):
+            end_d = dt.date.fromisoformat(sorted_days[-1]) + dt.timedelta(days=1)
+            if profile in scaling_days_map:
+                target_days = scaling_days_map[profile]
+                start_d = end_d - dt.timedelta(days=target_days)
+                span_label = f"{target_days}d"
+            else:
+                # Cap legacy `scaling` profile to at most 30 days to respect the 31-day API window limit
+                first_d = dt.date.fromisoformat(sorted_days[0])
+                start_d = max(first_d, end_d - dt.timedelta(days=30))
+                span_label = f"{(end_d - start_d).days}d"
+            span_start = f"{start_d.isoformat()}T00:00:00Z"
+            span_end = f"{end_d.isoformat()}T00:00:00Z"
             ops.extend([
-                WorkloadOp("m4_flow_scaling", f"flow_epkk_100km_{span_label}_r6", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={span_start}&end={span_end}&h3_res=6", airport="EPKK", radius_km=100, window_label=span_label),
-                WorkloadOp("m4_flow_scaling", f"flow_egll_250km_{span_label}_r5", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start={span_start}&end={span_end}&h3_res=5", airport="EGLL", radius_km=250, window_label=span_label),
-                WorkloadOp("m4_flow_scaling", f"flow_kjfk_500km_{span_label}_r4", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={span_start}&end={span_end}&h3_res=4", airport="KJFK", radius_km=500, window_label=span_label),
+                WorkloadOp("m4_flow_scaling", f"flow_epkk_100km_{span_label}_r6_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={span_start}&end={span_end}&h3_res=6&cache=0", airport="EPKK", radius_km=100, window_label=span_label, cache_phase="uncached"),
+                WorkloadOp("m4_flow_scaling", f"flow_epkk_100km_{span_label}_r6_cached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start={span_start}&end={span_end}&h3_res=6&cache=1", airport="EPKK", radius_km=100, window_label=span_label, cache_phase="cached"),
+                WorkloadOp("m4_flow_scaling", f"flow_egll_250km_{span_label}_r5_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start={span_start}&end={span_end}&h3_res=5&cache=0", airport="EGLL", radius_km=250, window_label=span_label, cache_phase="uncached"),
+                WorkloadOp("m4_flow_scaling", f"flow_kjfk_500km_{span_label}_r4_uncached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={span_start}&end={span_end}&h3_res=4&cache=0", airport="KJFK", radius_km=500, window_label=span_label, cache_phase="uncached"),
+                WorkloadOp("m4_flow_scaling", f"flow_kjfk_500km_{span_label}_r4_cached", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={span_start}&end={span_end}&h3_res=4&cache=1", airport="KJFK", radius_km=500, window_label=span_label, cache_phase="cached"),
             ])
 
     if profile == "mixed":
@@ -891,6 +992,82 @@ def compare_summaries(
     return deltas
 
 
+def compute_workload_identity(profile: str, family: str, ops: list[WorkloadOp]) -> str:
+    payload = {
+        "profile": profile,
+        "workload_family": family,
+        "operations": [
+            {"scenario": o.scenario, "name": o.name, "path": o.path, "cache_phase": o.cache_phase}
+            for o in ops
+        ],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def run_background_contention_worker(
+    mode: str,
+    ch: ClickHouseClient,
+    stop_event: threading.Event,
+    out_stats: dict[str, Any],
+) -> None:
+    """
+    Execute realistic background ClickHouse write/rebuild load against an isolated
+    scratch table so concurrent API benchmarks never modify production tables.
+    """
+    t0 = time.monotonic()
+    out_stats["mode"] = mode
+    out_stats["cycles"] = 0
+    out_stats["errors"] = []
+    scratch_table = f"fs_bench_scratch_{mode.replace('-', '_')}_{int(time.time())}"
+
+    try:
+        if mode == "concurrent-rebuild":
+            # Pick latest completed source_id
+            srows = ch.query_json(
+                "SELECT source_id FROM import_manifests "
+                "WHERE source_kind = 'adsb_trace_archive' AND status = 'completed' "
+                "ORDER BY started_at DESC LIMIT 1"
+            )
+            if not srows:
+                out_stats["errors"].append("no completed source_id found")
+                return
+            sid = int(srows[0]["source_id"])
+            ch.execute(f"CREATE TABLE IF NOT EXISTS {scratch_table} AS flow_daily_r4")
+            while not stop_event.is_set():
+                ch.execute(f"TRUNCATE TABLE {scratch_table}")
+                ch.execute(
+                    f"INSERT INTO {scratch_table} "
+                    "SELECT toDate(hour_utc, 'UTC') AS day_utc, source_id, h3_res4, alt_band, dir_bin, "
+                    "  sum(observation_count), uniqMergeState(aircraft_state), toUInt32(sum(crossing_count)), "
+                    "  sum(sum_lat), sum(sum_lon), sum(sum_alt_m), sum(alt_count), "
+                    "  sum(sum_sin), sum(sum_cos), sum(dir_count), sum(sum_speed_kt), sum(speed_count), "
+                    "  sum(sum_vrate_fpm), sum(vrate_count), sum(climb_obs), sum(descent_obs), "
+                    "  sum(cruise_obs), sum(ground_obs) "
+                    f"FROM flow_cells_hourly WHERE source_id = {sid} "
+                    "GROUP BY day_utc, source_id, h3_res4, alt_band, dir_bin "
+                    "SETTINGS max_threads = 2, max_bytes_before_external_group_by = 500000000"
+                )
+                out_stats["cycles"] += 1
+        elif mode == "concurrent-import":
+            ch.execute(f"CREATE TABLE IF NOT EXISTS {scratch_table} AS track_points")
+            while not stop_event.is_set():
+                ch.execute(f"TRUNCATE TABLE {scratch_table}")
+                ch.execute(
+                    f"INSERT INTO {scratch_table} "
+                    "SELECT * FROM track_points LIMIT 500000 "
+                    "SETTINGS max_threads = 2"
+                )
+                out_stats["cycles"] += 1
+    except Exception as exc:
+        out_stats["errors"].append(f"{type(exc).__name__}: {exc}")
+    finally:
+        out_stats["elapsed_s"] = round(time.monotonic() - t0, 2)
+        try:
+            ch.execute(f"DROP TABLE IF EXISTS {scratch_table}")
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Report Writer
 # ---------------------------------------------------------------------------
@@ -901,8 +1078,10 @@ def render_markdown_report(summary: dict[str, Any], env_before: dict[str, Any], 
         "",
         f"- **Schema Version:** `{summary['report_schema_version']}`",
         f"- **UTC Timestamp:** `{summary['started_utc']}`",
-        f"- **Server Build Commit:** `{summary['git_commit']}` (`{summary.get('build_commit_source', 'unknown')}`)",
-        f"- **Profile / Family:** `{summary['profile']}` (`{summary['workload_family']}`)",
+        f"- **Server Build Commit:** `{summary.get('server_build_commit', summary['git_commit'])}` (`{summary.get('build_commit_source', 'unknown')}`)",
+        f"- **Benchmark Client Commit:** `{summary.get('benchmark_client_commit', summary.get('local_git_commit', 'unknown'))}`",
+        f"- **Profile / Family:** `{summary['profile']}` (`{summary['workload_family']}`) | **Workload ID:** `{summary.get('workload_identity', 'n/a')}`",
+        f"- **Dataset ID:** `{summary.get('dataset_identity', {}).get('sha256_short', 'n/a')}` (`{summary.get('dataset_identity', {}).get('track_points_rows', 0):,}` rows, `{len(summary.get('dataset_identity', {}).get('available_days', []))}` UTC days)",
         f"- **Base URL:** `{summary['base_url']}`",
         f"- **Concurrency / Repetitions / Warm-up:** `{summary['concurrency']}` / `{summary['repetitions']}` / `{summary['warmup']}`",
         f"- **Elapsed Wall Time:** `{summary['elapsed_wall_s']:.2f} s` | **Cumulative CH Query Time:** `{summary['cumulative_ch_ms']:.1f} ms`",
@@ -949,6 +1128,37 @@ def render_markdown_report(summary: dict[str, Any], env_before: dict[str, Any], 
         lines.append(f"| `{cat}` | {lat['count']} | {lat['p50']} | {lat['p95']} | {st['cpu_avg_ms']} | {st['peak_mem_max_mib']} | {int(st['read_rows_avg']):,} |")
     lines.append("")
 
+    if summary.get("by_aggregation_level"):
+        lines.extend([
+            "## Flow Performance by Aggregation Level",
+            "",
+            "| Aggregation Level | Samples | p50 (ms) | p95 (ms) | Max (ms) | Incomplete |",
+            "|---|---:|---:|---:|---:|---:|",
+        ])
+        for lvl, st in sorted(summary["by_aggregation_level"].items()):
+            lines.append(f"| `{lvl}` | {st['count']} | {st['p50']} | {st['p95']} | {st['max']} | {st['incomplete_count']} |")
+        lines.append("")
+
+    if summary.get("by_cache_mode"):
+        lines.extend([
+            "## Flow Performance: First-Execution (`uncached`) vs Cached (`cached`)",
+            "",
+            "| Cache Mode | Samples | p50 (ms) | p95 (ms) | Max (ms) |",
+            "|---|---:|---:|---:|---:|",
+        ])
+        for cm, st in sorted(summary["by_cache_mode"].items()):
+            lines.append(f"| `{cm}` | {st['count']} | {st['p50']} | {st['p95']} | {st['max']} |")
+        lines.append("")
+
+    if summary.get("background_workload"):
+        bw = summary["background_workload"]
+        lines.extend([
+            "## Concurrent Background Contention",
+            "",
+            f"- **Mode:** `{bw.get('mode')}` | **Completed Cycles:** `{bw.get('cycles', 0)}` | **Elapsed:** `{bw.get('elapsed_s', 0)} s` | **Errors:** `{len(bw.get('errors', []))}`",
+            "",
+        ])
+
     if regressions is not None:
         lines.extend(["## Baseline Regression Comparison", ""])
         if not regressions.get("compatible"):
@@ -985,9 +1195,9 @@ def write_report_bundle(
     # Write http_requests.csv
     http_fields = [
         "iteration", "phase", "scenario", "op_name", "endpoint", "airport", "radius_km",
-        "window_label", "status", "ok", "limit_hit", "bytes", "compression",
-        "ttfb_ms", "total_ms", "db_ms", "process_ms", "serialize_ms",
-        "request_id", "query_ids", "error",
+        "window_label", "cache_phase", "aggregation_level", "status", "ok", "limit_hit",
+        "bytes", "compression", "ttfb_ms", "total_ms", "db_ms", "process_ms",
+        "serialize_ms", "request_id", "query_ids", "error",
     ]
     with (out_dir / "http_requests.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=http_fields)
@@ -1003,6 +1213,8 @@ def write_report_bundle(
                 "airport": r.get("airport", ""),
                 "radius_km": r.get("radius_km", 0),
                 "window_label": r.get("window_label", ""),
+                "cache_phase": r.get("cache_phase", "measured"),
+                "aggregation_level": r.get("aggregation_level", ""),
                 "status": r["status"],
                 "ok": r["ok"],
                 "limit_hit": r["limit_hit"],
@@ -1109,21 +1321,40 @@ def cmd_run(args: argparse.Namespace) -> int:
         for op in ops:
             run_single_op(op, w, "warmup")
 
-    # Measured repetitions
+    # Measured repetitions (+ optional concurrent background rebuild/import contention)
+    bg_stop = threading.Event()
+    bg_stats: dict[str, Any] = {}
+    bg_thread: threading.Thread | None = None
+    if args.profile in ("concurrent-rebuild", "concurrent-import") and ch is not None:
+        if concurrency == 1:
+            concurrency = 4
+        bg_thread = threading.Thread(
+            target=run_background_contention_worker,
+            args=(args.profile, ch, bg_stop, bg_stats),
+            daemon=True,
+        )
+        bg_thread.start()
+        time.sleep(0.5)
+
     t_wall_start = time.monotonic()
     started_utc = dt.datetime.now(dt.timezone.utc).isoformat()
     http_records: list[dict[str, Any]] = []
 
-    if concurrency == 1:
-        for rep in range(args.repetitions):
-            for op in ops:
-                http_records.append(run_single_op(op, rep + 1, "measured"))
-    else:
-        tasks = [(op, rep + 1) for rep in range(args.repetitions) for op in ops]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futs = [pool.submit(run_single_op, op, rep, "measured") for op, rep in tasks]
-            for fut in concurrent.futures.as_completed(futs):
-                http_records.append(fut.result())
+    try:
+        if concurrency == 1:
+            for rep in range(args.repetitions):
+                for op in ops:
+                    http_records.append(run_single_op(op, rep + 1, "measured"))
+        else:
+            tasks = [(op, rep + 1) for rep in range(args.repetitions) for op in ops]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futs = [pool.submit(run_single_op, op, rep, "measured") for op, rep in tasks]
+                for fut in concurrent.futures.as_completed(futs):
+                    http_records.append(fut.result())
+    finally:
+        if bg_thread is not None:
+            bg_stop.set()
+            bg_thread.join(timeout=60.0)
 
     elapsed_wall_s = time.monotonic() - t_wall_start
     env_after = capture_environment_snapshot(args.base_url, ch, insecure=args.insecure)
@@ -1184,14 +1415,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     if missing_ch > 0:
         errors.append({"warning": "incomplete_query_log_correlation", "missing_query_ids": missing_ch})
 
+    workload_id = compute_workload_identity(args.profile, workload_family, ops)
     summary = {
         "report_schema_version": REPORT_SCHEMA_VERSION,
         "run_id": run_id,
         "started_utc": started_utc,
         "git_commit": commit,
+        "server_build_commit": commit,
         "build_commit_source": env_before.get("build_commit_source", "unknown"),
         "build_dirty": bool(env_before.get("build_dirty", False)),
         "local_git_commit": env_before.get("local_git_commit", "unknown"),
+        "benchmark_client_commit": env_before.get("benchmark_client_commit", env_before.get("local_git_commit", "unknown")),
+        "workload_identity": workload_id,
+        "dataset_identity": env_before.get("dataset_identity", {}),
         "profile": args.profile,
         "workload_family": workload_family,
         "base_url": args.base_url,
@@ -1211,7 +1447,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         "by_airport": group_http(lambda r: r["airport"]),
         "by_radius_km": group_http(lambda r: r["radius_km"] if r["radius_km"] else ""),
         "by_window": group_http(lambda r: r["window_label"]),
+        "by_aggregation_level": group_http(lambda r: r.get("aggregation_level", "")),
+        "by_cache_mode": group_http(lambda r: r.get("cache_phase", "") if r.get("cache_phase") in ("uncached", "cached") else ""),
         "by_ch_category": by_ch_cat,
+        "background_workload": bg_stats if bg_stats else None,
+        "aggregate_storage": env_before.get("clickhouse", {}).get("aggregate_storage", {}),
+        "write_amplification_24h": env_before.get("clickhouse", {}).get("write_amplification_24h", {}),
         "bottlenecks": bottlenecks,
     }
 
@@ -1326,7 +1567,22 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--clickhouse-user", default=os.environ.get("CLICKHOUSE_USER", "flightshadow"))
     r.add_argument("--clickhouse-password", default=os.environ.get("CLICKHOUSE_PASSWORD", ""))
     r.add_argument("--clickhouse-db", default=os.environ.get("CLICKHOUSE_DB", "flightshadow"))
-    r.add_argument("--profile", choices=["quick", "full", "concurrent", "scaling", "mixed"], default="quick")
+    r.add_argument(
+        "--profile",
+        choices=[
+            "quick",
+            "full",
+            "concurrent",
+            "scaling",
+            "scaling-7d",
+            "scaling-14d",
+            "scaling-30d",
+            "mixed",
+            "concurrent-rebuild",
+            "concurrent-import",
+        ],
+        default="quick",
+    )
     r.add_argument("--date", default="2026-12-12", help="Fixed UTC date (YYYY-MM-DD)")
     r.add_argument("--airports", default="", help="Comma-separated ICAO codes")
     r.add_argument("--repetitions", type=int, default=2)

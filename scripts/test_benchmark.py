@@ -24,6 +24,29 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual(f_scale, "scaling")
         self.assertTrue(any(o.scenario == "m4_flow_scaling" for o in ops_scale))
 
+    def test_m41_scaling_profiles_cache_modes_and_workload_identity(self):
+        days = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]
+        segs = ["4d0283:1797076800000"]
+        for prof, label in [("scaling-7d", "7d"), ("scaling-14d", "14d"), ("scaling-30d", "30d")]:
+            fam, ops = bm.build_workload(prof, "2026-12-12", ["EPKK", "EGLL", "KJFK"], days, segs, seed=7)
+            self.assertEqual(fam, prof)
+            scaling_ops = [o for o in ops if o.scenario == "m4_flow_scaling"]
+            self.assertTrue(scaling_ops)
+            self.assertTrue(all(o.window_label == label for o in scaling_ops))
+            self.assertTrue(any(o.cache_phase == "uncached" and "cache=0" in o.path for o in scaling_ops))
+            self.assertTrue(any(o.cache_phase == "cached" and "cache=1" in o.path for o in scaling_ops))
+
+        wid1 = bm.compute_workload_identity("scaling-7d", "scaling-7d", bm.build_workload("scaling-7d", "2026-12-12", ["EPKK"], days, segs, seed=7)[1])
+        wid2 = bm.compute_workload_identity("scaling-7d", "scaling-7d", bm.build_workload("scaling-7d", "2026-12-12", ["EPKK"], days, segs, seed=7)[1])
+        wid3 = bm.compute_workload_identity("scaling-14d", "scaling-14d", bm.build_workload("scaling-14d", "2026-12-12", ["EPKK"], days, segs, seed=7)[1])
+        self.assertEqual(wid1, wid2)
+        self.assertNotEqual(wid1, wid3)
+
+        fam_rb, _ = bm.build_workload("concurrent-rebuild", "2026-12-12", ["EPKK"], days, segs, seed=7)
+        fam_imp, _ = bm.build_workload("concurrent-import", "2026-12-12", ["EPKK"], days, segs, seed=7)
+        self.assertEqual(fam_rb, "concurrent-rebuild")
+        self.assertEqual(fam_imp, "concurrent-import")
+
     def test_binary_metadata_extractors(self):
         # FSB1
         fsb1 = b"FSB1" + struct.pack("<HHIIqI", 1, 1, 12, 3456, 1797033600000, 0)

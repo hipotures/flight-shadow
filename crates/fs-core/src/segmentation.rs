@@ -83,11 +83,11 @@ pub fn parse_segment_id(segment_id: &str) -> Option<(String, i64)> {
 
 /// Group observations (potentially from multiple aircraft) into defensible trajectory segments.
 ///
-/// Input points need not be pre-sorted; this function groups by `aircraft_id`, sorts each
-/// aircraft's points by `observed_at_ms`, deduplicates identical timestamps, and splits on
-/// validated gaps, `FLAG_NEW_LEG`, or implausible spatial jumps.
+/// M4.1 optimization: groups observations by `aircraft_id` in a HashMap first, stably sorts
+/// each aircraft's points by `observed_at_ms`, and moves points into segments without cloning.
+/// Preserves exact behavioral equivalence with the prior global-sort implementation.
 pub fn segment_observations(
-    mut points: Vec<ObservationPoint>,
+    points: Vec<ObservationPoint>,
     config: SegmentationConfig,
     window_start_ms: Option<i64>,
     window_end_ms: Option<i64>,
@@ -96,28 +96,24 @@ pub fn segment_observations(
         return Vec::new();
     }
 
-    points.sort_by(|a, b| {
-        a.aircraft_id
-            .cmp(&b.aircraft_id)
-            .then_with(|| a.observed_at_ms.cmp(&b.observed_at_ms))
-    });
+    let mut by_aircraft: std::collections::HashMap<String, Vec<ObservationPoint>> =
+        std::collections::HashMap::new();
+    for pt in points {
+        if let Some(bucket) = by_aircraft.get_mut(&pt.aircraft_id) {
+            bucket.push(pt);
+        } else {
+            by_aircraft.insert(pt.aircraft_id.clone(), vec![pt]);
+        }
+    }
 
     let max_gap_ms = config.max_gap_seconds.saturating_mul(1000);
     let mut segments = Vec::new();
 
-    let mut idx = 0;
-    while idx < points.len() {
-        let mut end_aircraft = idx + 1;
-        while end_aircraft < points.len()
-            && points[end_aircraft].aircraft_id == points[idx].aircraft_id
-        {
-            end_aircraft += 1;
-        }
-
-        let slice = &points[idx..end_aircraft];
+    for mut bucket in by_aircraft.into_values() {
+        bucket.sort_by_key(|p| p.observed_at_ms);
         let mut current: Vec<ObservationPoint> = Vec::new();
 
-        for pt in slice {
+        for pt in bucket {
             if let Some(prev) = current.last() {
                 if pt.observed_at_ms == prev.observed_at_ms {
                     continue;
@@ -153,7 +149,7 @@ pub fn segment_observations(
                     ));
                 }
             }
-            current.push(pt.clone());
+            current.push(pt);
         }
 
         if !current.is_empty() {
@@ -164,8 +160,6 @@ pub fn segment_observations(
                 max_gap_ms,
             ));
         }
-
-        idx = end_aircraft;
     }
 
     segments.sort_by(|a, b| {

@@ -68,8 +68,27 @@ enum Command {
     },
     /// Backfill `daily_coverage_by_source` for all completed ADS-B imports without reimporting.
     BackfillCoverage,
-    /// Backfill `flow_cells_hourly` multiresolution flow aggregates for all completed ADS-B imports.
-    BackfillFlow,
+    /// Backfill `flow_cells_hourly` and `flow_daily_r4` multiresolution flow aggregates for all completed ADS-B imports.
+    BackfillFlow {
+        /// Rebuild only `flow_daily_r4` from existing `flow_cells_hourly` without rescanning `track_points`.
+        #[arg(long, default_value_t = false)]
+        daily_only: bool,
+        /// Background aggregation threads (M4.1 validated default: 2).
+        #[arg(long, default_value_t = 2)]
+        rebuild_threads: u32,
+        /// External GROUP BY spill threshold in MiB (M4.1 validated default: 500).
+        #[arg(long, default_value_t = 500)]
+        spill_mib: u64,
+    },
+    /// Publish a compacted, approved-source monthly R4 snapshot (e.g. --month 2026-12).
+    PublishMonthlyFlow {
+        #[arg(long)]
+        month: String,
+        #[arg(long, default_value_t = 2)]
+        rebuild_threads: u32,
+        #[arg(long, default_value_t = 500)]
+        spill_mib: u64,
+    },
     /// Show storage statistics and available UTC dates.
     Stats,
 }
@@ -451,17 +470,55 @@ async fn main() -> Result<()> {
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        Command::BackfillFlow => {
+        Command::BackfillFlow {
+            daily_only,
+            rebuild_threads,
+            spill_mib,
+        } => {
             store.ensure_schema().await?;
             let t0 = Instant::now();
-            let per_source = store.backfill_flow_cells_all_completed().await?;
-            let stats = store.table_storage_stats("flow_cells_hourly").await?;
+            let profile = fs_clickhouse::flow::RebuildProfile {
+                max_threads: rebuild_threads.max(1),
+                max_bytes_before_external_group_by: spill_mib * 1024 * 1024,
+            };
+            let per_source = if daily_only {
+                store.backfill_flow_daily_r4_all_completed(profile).await?
+            } else {
+                store
+                    .backfill_flow_cells_all_completed_with_profile(profile)
+                    .await?
+            };
+            let hourly_stats = store.table_storage_stats("flow_cells_hourly").await?;
+            let daily_stats = store.table_storage_stats("flow_daily_r4").await?;
             let summary = serde_json::json!({
                 "status": "backfilled",
+                "daily_only": daily_only,
+                "rebuild_threads": profile.max_threads,
+                "spill_mib": spill_mib,
                 "sources_processed": per_source.len(),
                 "per_source_sec": per_source,
                 "elapsed_sec": t0.elapsed().as_secs_f64(),
-                "flow_cells_hourly": stats,
+                "flow_cells_hourly": hourly_stats,
+                "flow_daily_r4": daily_stats,
+            });
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::PublishMonthlyFlow {
+            month,
+            rebuild_threads,
+            spill_mib,
+        } => {
+            store.ensure_schema().await?;
+            let profile = fs_clickhouse::flow::RebuildProfile {
+                max_threads: rebuild_threads.max(1),
+                max_bytes_before_external_group_by: spill_mib * 1024 * 1024,
+            };
+            let report = store.publish_monthly_r4_snapshot(&month, profile).await?;
+            let stats = store.table_storage_stats("flow_monthly_r4_snapshot").await?;
+            let summary = serde_json::json!({
+                "status": "published",
+                "snapshot": report,
+                "flow_monthly_r4_snapshot": stats,
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
