@@ -1683,8 +1683,9 @@ async function boot() {
           opt.textContent = p.name;
           sel.appendChild(opt);
         }
+        const savedId = selectId || localStorage.getItem('fs_live_profile_id');
         const chosen =
-          observerProfiles.find((p) => p.id === selectId) || observerProfiles[0] || null;
+          observerProfiles.find((p) => p.id === savedId) || observerProfiles[0] || null;
         if (chosen) {
           sel.value = chosen.id;
           applyObserverProfile(chosen);
@@ -1696,6 +1697,9 @@ async function boot() {
 
     function applyObserverProfile(profile) {
       if (!profile || !liveSky) return;
+      try {
+        localStorage.setItem('fs_live_profile_id', profile.id);
+      } catch (_) {}
       const coords = $('live-profile-coords');
       if (coords) {
         coords.textContent = `${profile.lat_deg.toFixed(4)}°, ${profile.lon_deg.toFixed(4)}° · ${Math.round(profile.elevation_m)} m (${profile.elevation_datum})`;
