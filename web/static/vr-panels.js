@@ -1244,15 +1244,41 @@ export class VrPanelRig {
         { id: 'set:geobright', btnW: 40, atMin: geoBr <= 0.21, atMax: geoBr >= 1.99, hoverWidget: hov }
       );
 
+      // M4 Multiresolution Visualization Mode row
+      const curFlowMode = this.actions.getFlowMode ? this.actions.getFlowMode() : 'individual';
+      const effFlowMode = this.actions.getEffectiveFlowMode ? this.actions.getEffectiveFlowMode() : 'individual';
+      drawText(
+        c,
+        `FLOW VISUALIZATION (M4)${curFlowMode === 'auto' ? `  [ACTIVE: ${effFlowMode}]` : ''}`,
+        28,
+        694,
+        { size: 15, color: '#94a3b8' }
+      );
+      const flowModes = [
+        ['individual', 'Trajectories', 164],
+        ['streams', 'Agg. Streams', 168],
+        ['corridors', 'Corridors', 148],
+        ['flow_field', '3D Vectors', 152],
+        ['auto', 'Auto Flow', 148],
+      ];
+      let fmx = 28;
+      for (const [fmId, fmLbl, fmW] of flowModes) {
+        p.button(c, fmx, 710, fmW, 46, fmLbl, () => this.actions.setFlowMode && this.actions.setFlowMode(fmId), {
+          active: curFlowMode === fmId,
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        fmx += fmW + 10;
+      }
+
       const glossary = [
         'Width / Glow : Trail thickness & luminance (independent of Map Brightness)',
-        'Scale        : Geographic diorama zoom (panels & labels stay readable)',
-        'Auto LOD     : Adapts Regional -> Local -> Airport (taxiways/terminals)',
+        'Auto Flow    : Switches Trajectories -> Streams -> Corridors by radius/days',
       ];
-      let gy = 710;
+      let gy = 776;
       for (const ln of glossary) {
-        drawText(c, ln, 28, gy, { size: 16, font: MONO, color: '#cbd5e1' });
-        gy += 32;
+        drawText(c, ln, 28, gy, { size: 15, font: MONO, color: '#cbd5e1' });
+        gy += 26;
       }
 
       // Bottom action bar (includes XR Diagnostic Scene toggle to isolate Quest 3 head tracking)

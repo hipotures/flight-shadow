@@ -217,3 +217,55 @@ Measured against the `2026-12-12` global dataset (`91.52M` rows) with `fs-server
 - **Explicit limit disclosure**: When `limit_hit` is `true` (e.g. `EPKK 500 km 6h` at `500,000` pts or `EPKK 500 km 24h` at `1,000,000` pts), both the desktop telemetry panel (`#limit-banner`) and the VR Telemetry panel explicitly warn the user rather than silently truncating trajectories.
 - **Chromium GPU footprint**: `EPKK 250 km 1h` (`ribbons`) uses `7.41 MB` GPU memory (`125,396` vertices, `21` nearby major airports); `EPKK 500 km 6h` (`500k` pts) uses `117.89 MB` GPU memory (`1,993,764` vertices, `77` nearby major airports) before adaptive VR quality fallback.
 - **Visual captures**: [m3.2-epkk-100km-nearby.png](screenshots/m3.2-epkk-100km-nearby.png), [m3.2-epkk-250km-regional.png](screenshots/m3.2-epkk-250km-regional.png), [m3.2-vr-panels-identity.png](screenshots/m3.2-vr-panels-identity.png).
+
+---
+
+## 7. M4 ClickHouse Performance Optimization (7-Day Archive, 680.6M Rows)
+
+Evaluated and implemented on ClickHouse `26.11.19.9` against the live 7-day (`2026-12-07` .. `2026-12-13`, `680,617,968` rows) archive following the December 14, 2026 observational query-log analysis (`505M` rows, regional p95 `607 ms` / peak mem `542 MiB`, aircraft lookup `1.77M` rows read).
+
+### A. Regional Query Optimization (P0) — Eliminating Redundant ClickHouse Sorting
+
+- **`EXPLAIN indexes = 1` finding:** `track_points` is sorted by `(h3_res4, toStartOfHour(observed_at), aircraft_id, observed_at)`. ClickHouse already pushed `h3_res4 IN (...)`, `observed_at` bounds, and `geoDistance(...) <= radius_m` into automatic `PREWHERE` (`281/42,522` granules scanned on `EGLL 50 km 24h`). However, `ORDER BY aircraft_id ASC, observed_at ASC LIMIT ?` forced a full-result `Sorting` transform in RAM (`94.2 MiB` on EGLL 50 km 24h, up to `542 MiB` on 1M-point queries) AND introduced systematic hex-ID truncation bias when `limit_hit = true`.
+- **Implemented fix (`crates/fs-clickhouse/src/queries.rs`):** Removed the redundant ClickHouse `ORDER BY aircraft_id ASC, observed_at ASC` because `fs_core::segmentation::segment_observations()` already groups and sorts by `(aircraft_id, observed_at)` in Rust.
+- **Measured impact:**
+  - `EGLL 50 km 24h` isolated warm test (`FORMAT Null`): CH exec `50 ms → 33 ms` (`-34%`), CPU `140.6 ms → 81.8 ms` (`-42%`), peak memory **`94.18 MiB → 12.41 MiB` (`7.6×` lower)**.
+  - Full 8-airport controlled benchmark (`reports/benchmarks/20261214T195740Z-42b45cf`, `56` `tracks_regional_bin` queries across `680.6M` rows): **`p50 = 10.0 ms`**, **`p95 = 112.75 ms`** (target `< 200 ms`), **max peak memory `23.76 MiB`** (down from `542 MiB`).
+
+### B. Individual Aircraft Lookup (P1) — `_part_offset` Lightweight Projection
+
+Evaluated on isolated `10.15M`-row tables (`bloom_filter(0.01)` vs `bloom_filter(0.001)` vs `PROJECTION prj_aircraft_offset (SELECT _part_offset ORDER BY aircraft_id)`):
+
+| Candidate (10.15M isolated test) | Insert Time | Disk Size | Overhead | Query Read Rows | Query Read Bytes |
+|---|---:|---:|---:|---:|---:|
+| `bloom_filter(0.01)` (baseline) | 3.60 s | 130.64 MiB | — | 65,536 | 512.7 KiB |
+| `bloom_filter(0.001)` | 3.46 s | 131.05 MiB | +0.3% | 57,344 | 477.0 KiB |
+| `PROJECTION (SELECT _part_offset ORDER BY aircraft_id)` | 4.70 s | 153.24 MiB | +17.3% | **8,192** | **240.0 KiB** |
+
+- **Deployed on live `680.6M`-row `track_points` (`DDL_TRACK_POINTS`):**
+  - Materialized in **`66.35 s`** (`802.41 MiB` on disk = **`+9.3%`** / `1.24 B/row`).
+  - Short aircraft (`7c3f94`, `413` rows): read rows dropped from `6,238,274` (`56.04 MiB`) → **`48,578` (`2.58 MiB`)** = **`128.4×` fewer rows read**.
+  - Long 7-day aircraft (`5083c0`, `11,013` rows): read rows dropped from `7,354,297` (`111.72 MiB`) → **`1,556,480` (`58.19 MiB`)** = **`4.7×` fewer rows read**.
+  - Verified full compatibility with `ALTER TABLE track_points DELETE WHERE source_id = ?` lifecycle tests (`cargo test --workspace`).
+
+### C. Import Batch Size & Pre-Sorting (P1)
+
+Isolated `1.59M`-row ingestion benchmark:
+
+| Batch Size | Pre-Sorted | Wall Time | CH Insert Rate | Created Parts | Disk Size |
+|---:|:---:|---:|---:|---:|---:|
+| 250,000 (prior default) | No | 0.36 s | 4,369k/s | 7 | 21.20 MiB |
+| 500,000 | No | 0.36 s | 4,445k/s | 4 | 21.18 MiB |
+| 1,000,000 (new default) | No | 0.41 s | 3,893k/s | **2** | 21.12 MiB |
+| 1,000,000 | Yes | 0.36 s | 4,472k/s | **2** | 21.09 MiB |
+| 2,000,000 | No | 0.33 s | 4,756k/s | **2** | 21.09 MiB |
+
+- **Decision:** Increased `fs-ingest import-adsb` default `--batch-size` from `250,000` to `1,000,000` (`3.5×` fewer initial parts and lower merge write amplification while keeping importer RSS bounded).
+
+### D. Daily Coverage Rebuild Analysis (P2)
+
+`rebuild_daily_coverage_for_source(source_id)` reads the full monthly partition because `source_id` is not part of the primary key of `track_points`. Because rebuild runs once per daily archive import (~`0.44 s` per day) and `GET /api/v1/availability` reads only `28` rows from `daily_coverage_by_source` (`12–19 ms`, zero `track_points` scan), we retain the exact per-source rebuild for strict retry/reimport/delete safety without adding speculative secondary indexes.
+
+### E. Automated Regression Suite
+
+See [performance-benchmarking.md](performance-benchmarking.md) for the standalone `python3 scripts/benchmark.py` (`run`, `compare`, `history`) CLI and persistent versioned benchmark reports under `reports/benchmarks/`.

@@ -96,13 +96,16 @@ See [m3.5.1-global-coverage.md](m3.5.1-global-coverage.md) for source evaluation
 - [x] **On-demand disk tile delivery**: Offline Rust builder (`fs_geo_tiles`, `5.13 s` full-planet build) + `DiskGeoTileStore` (`0.05 ms` startup, `13.6 MB` startup RSS, bounded 256-tile LRU cache, `0.23 ms` cold / `0.08 ms` warm tile read).
 - [ ] Complete consolidated physical Meta Quest 3 acceptance checklist ([quest3-acceptance-checklist.md](quest3-acceptance-checklist.md)) after remaining implementation milestones.
 
-## M4 — Multiresolution flow and larger archives
+## M4 — Multiresolution flow and larger archives (Implemented; physical Quest 3 acceptance consolidated)
 
-- [ ] Compare simplified trajectories, directional flow cells and density volumes.
-- [ ] Implement adaptive detail levels and transitions.
-- [ ] Benchmark one week, then one month, before committing to a year or more.
-- [ ] Evaluate storage and ingestion capacity against available SSD space.
-- [ ] Consider additional data sources or live traffic only after historical workflow is stable.
+See [m4-multiresolution-flow.md](m4-multiresolution-flow.md), [clickhouse-observability.md](clickhouse-observability.md) (Section 7), and [performance-benchmarking.md](performance-benchmarking.md).
+
+- [x] Expanded global ADS-B archive to 7 complete UTC days (`2026-12-07` .. `2026-12-13`, `680,617,968` observations, `8.37 GiB` base + `802.4 MiB` `prj_aircraft_offset`, all source archives & manifests preserved).
+- [x] Implemented hybrid multiresolution H3 flow aggregation (`flow_cells_hourly` at H3 res 6 rolling up to res 5/4 + on-the-fly res 7), preserving opposing directions in 8 octants, sampling-rate-invariant `crossing_count` & `traffic_density`, altitude band isolation, and `FSF1` binary protocol (`/api/v1/flow`, `/api/v1/flow.bin`).
+- [x] Implemented four distinct GPU-batched visualization modes (`Individual Trajectories`, `Aggregated Streams`, `Traffic Corridors`, `3D Vector Flow Field`) plus `Auto Multiresolution` and `3d`/`7d` presets in Desktop & VR via off-main-thread `web/static/flow-worker.js` and `web/static/flow-layer.js`.
+- [x] Completed M4 ClickHouse performance optimization: eliminated redundant regional `ORDER BY` (`tracks_regional_bin` p95 `112.75 ms`, max peak mem `23.76 MiB` on `680.6M` rows), materialized `prj_aircraft_offset` (`128.4×` fewer rows read on short aircraft lookups), and tuned default ingest batch size to `1,000,000`.
+- [x] Delivered standalone automated workload replay & regression CLI (`scripts/benchmark.py` with `run`, `compare`, `history`, unit tests, and initial `fixed`/`scaling` reports under `reports/benchmarks/`).
+- [ ] Evaluate 1-month expansion only after reviewing SSD capacity and 7-day operational results.
 
 ## M5 — Live Sky & Georeferenced Mixed Reality (Planned)
 

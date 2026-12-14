@@ -1011,6 +1011,7 @@ name = "fs-clickhouse"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clickhouse",
  "fs-core",
  "h3o",

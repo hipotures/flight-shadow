@@ -33,7 +33,8 @@ import {
 import { VrControllerManager } from './vr-controls.js';
 import { VrPanelRig } from './vr-panels.js';
 
-const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400];
+const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
+const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
 
 const state = {
   availability: [],
@@ -54,6 +55,8 @@ const state = {
   colorMode: 0,
   trailStyle: 'ribbons',
   trailWidthKm: 0.34,
+  flowMode: 'individual',
+  flowMeta: null,
   unitProfile: loadUnitProfile(),
   contextVisible: true,
   nearbyMode: 'major',
@@ -149,6 +152,12 @@ function formatExposure(sec) {
 
 function getWindowBoundsMs() {
   const dayStartMs = Date.parse(`${state.dayUtc}T00:00:00Z`);
+  if (state.windowWidthSec > 86400) {
+    // Multi-day flow window ending at the end of the selected UTC day.
+    const endMs = dayStartMs + 86400 * 1000;
+    const startMs = endMs - state.windowWidthSec * 1000;
+    return { startMs, endMs };
+  }
   let startHour = state.windowStartHour;
   if (state.windowWidthSec >= 86400) {
     startHour = 0;
@@ -159,6 +168,81 @@ function getWindowBoundsMs() {
   const startMs = dayStartMs + startHour * 3600 * 1000;
   const endMs = Math.min(dayStartMs + 86400 * 1000, startMs + state.windowWidthSec * 1000);
   return { startMs, endMs };
+}
+
+function resolveEffectiveFlowMode() {
+  if (state.flowMode !== 'auto') return state.flowMode;
+  if (state.windowWidthSec > 86400 || state.radiusKm > 250) return 'corridors';
+  if (state.radiusKm > 100) return 'streams';
+  return 'individual';
+}
+
+function updateFlowBanner() {
+  const el = $('flow-banner');
+  if (!el) return;
+  const eff = resolveEffectiveFlowMode();
+  if (eff === 'individual') {
+    el.hidden = true;
+    return;
+  }
+  const m = state.flowMeta;
+  const modeLabel =
+    eff === 'streams' ? 'Aggregated Streams'
+    : eff === 'corridors' ? 'Traffic Corridors'
+    : '3D Vector Flow Field';
+  const autoTag = state.flowMode === 'auto' ? ' [Auto]' : '';
+  if (!m) {
+    el.textContent = `${modeLabel}${autoTag} — loading H3 flow…`;
+    el.hidden = false;
+    return;
+  }
+  const parts = [
+    `${modeLabel}${autoTag}`,
+    `H3 r${m.h3Res} (${m.cellAreaKm2.toFixed(1)} km²)`,
+    `${m.totalCrossings.toLocaleString()} crossings (${m.totalObservations.toLocaleString()} obs)`,
+    `${m.cellCount} cells · ${m.streamCount} streams · ${m.corridorCount} corridors`,
+    `src: ${m.sourceTable}`,
+  ];
+  if (m.limitHit) parts.push('⚠ cell cap reached');
+  el.textContent = parts.join(' · ');
+  el.hidden = false;
+}
+
+async function syncFlowModeAndLoad(forceReloadFlow = false) {
+  if (!scene || !state.airport) return;
+  const eff = resolveEffectiveFlowMode();
+  scene.setFlowMode(eff);
+  updateFlowBanner();
+  if (eff === 'individual') {
+    return;
+  }
+  const { startMs, endMs } = getWindowBoundsMs();
+  const apCode = state.airport.icao_code || state.airport.ident;
+  setLoading(true, `Aggregating ${apCode} flow (${formatRadius(state.radiusKm, state.unitProfile)})…`);
+  try {
+    const meta = await scene.flowLayer.loadFlow({
+      lat: state.airport.latitude_deg,
+      lon: state.airport.longitude_deg,
+      altM: (state.airport.elevation_ft ?? 0) * FEET_TO_METERS,
+      radiusKm: state.radiusKm,
+      startIso: new Date(startMs).toISOString(),
+      endIso: new Date(endMs).toISOString(),
+      minAltFt: state.minAltFt,
+      maxAltFt: state.maxAltFt,
+      force: forceReloadFlow,
+    });
+    if (meta) {
+      state.flowMeta = meta;
+      updateFlowBanner();
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      console.error('Flow load error:', err);
+    }
+  } finally {
+    setLoading(false);
+    if (vrPanels) vrPanels.markDirty();
+  }
 }
 
 function getCoverageStatus() {
@@ -439,6 +523,18 @@ function clearSelectedNearbyAirport() {
 
 async function loadRegionalTracks() {
   if (!state.airport) return;
+  const effFlow = resolveEffectiveFlowMode();
+  if (effFlow !== 'individual') {
+    await syncFlowModeAndLoad(true);
+    return;
+  }
+  // Multi-day windows (>24h) automatically use Aggregated Streams
+  if (state.windowWidthSec > 86400) {
+    state.flowMode = 'streams';
+    if ($('flow-mode-select')) $('flow-mode-select').value = 'streams';
+    await syncFlowModeAndLoad(true);
+    return;
+  }
   if (state.abortTracks) state.abortTracks.abort();
   state.abortTracks = new AbortController();
   const loadId = ++state.latestLoadId;
@@ -899,6 +995,26 @@ function bindUiEvents() {
     scene.setTrailWidth(state.trailWidthKm);
   });
 
+  if ($('flow-mode-select')) {
+    $('flow-mode-select').value = state.flowMode;
+    $('flow-mode-select').addEventListener('change', async (e) => {
+      state.flowMode = e.target.value;
+      const eff = resolveEffectiveFlowMode();
+      if (eff === 'individual') {
+        if (state.windowWidthSec > 86400) {
+          state.windowWidthSec = 86400;
+          if ($('window-width-select')) $('window-width-select').value = '86400';
+        }
+        scene.setFlowMode('individual');
+        updateFlowBanner();
+        await loadRegionalTracks();
+      } else {
+        await syncFlowModeAndLoad(false);
+      }
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+
   if ($('geo-mode-select')) {
     $('geo-mode-select').value = scene.geoLayer.mode;
     $('geo-mode-select').addEventListener('change', (e) => {
@@ -1201,6 +1317,31 @@ async function boot() {
         if ($('geo-mode-select')) $('geo-mode-select').value = next;
       },
       getGeoMode: () => scene.geoLayer.mode,
+      getFlowMode: () => state.flowMode,
+      getEffectiveFlowMode: () => resolveEffectiveFlowMode(),
+      setFlowMode: async (m) => {
+        if (!FLOW_MODES.includes(m)) return;
+        state.flowMode = m;
+        if ($('flow-mode-select')) $('flow-mode-select').value = m;
+        const eff = resolveEffectiveFlowMode();
+        if (eff === 'individual') {
+          if (state.windowWidthSec > 86400) {
+            state.windowWidthSec = 86400;
+            if ($('window-width-select')) $('window-width-select').value = '86400';
+          }
+          scene.setFlowMode('individual');
+          updateFlowBanner();
+          await loadRegionalTracks();
+        } else {
+          await syncFlowModeAndLoad(false);
+        }
+        if (vrPanels) vrPanels.markDirty();
+      },
+      cycleFlowMode: () => {
+        const idx = FLOW_MODES.indexOf(state.flowMode);
+        const next = FLOW_MODES[(idx + 1) % FLOW_MODES.length];
+        vrActions.setFlowMode(next);
+      },
       setGeoMode: (m) => {
         scene.setGeoMode(m);
         state.contextVisible = m !== 'off';
@@ -1425,10 +1566,22 @@ async function boot() {
           scene.setGeoMode(cfg.contextVisible ? 'auto' : 'off');
           if ($('geo-mode-select')) $('geo-mode-select').value = cfg.contextVisible ? 'auto' : 'off';
         }
+        if (cfg.flowMode != null && FLOW_MODES.includes(cfg.flowMode)) {
+          state.flowMode = cfg.flowMode;
+          if ($('flow-mode-select')) $('flow-mode-select').value = cfg.flowMode;
+        }
         if (cfg.airport) {
           await selectAirport(cfg.airport, true);
         } else if (cfg.reload) {
           await loadRegionalTracks();
+        } else if (cfg.flowMode != null) {
+          if (resolveEffectiveFlowMode() === 'individual') {
+            scene.setFlowMode('individual');
+            updateFlowBanner();
+            if (!state.dataset) await loadRegionalTracks();
+          } else {
+            await syncFlowModeAndLoad(false);
+          }
         } else if (cfg.trailStyle != null) {
           state.lastGpuStats = scene.setTrailStyle(cfg.trailStyle);
         }

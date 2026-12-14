@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS track_points (
     callsign LowCardinality(Nullable(String)) CODEC(ZSTD(3)),
     source_type LowCardinality(Nullable(String)) CODEC(ZSTD(3)),
     source_id UInt32 CODEC(ZSTD(3)),
-    INDEX idx_aircraft aircraft_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX idx_aircraft aircraft_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    PROJECTION prj_aircraft_offset (SELECT _part_offset ORDER BY aircraft_id)
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(observed_at)
@@ -147,4 +148,49 @@ CREATE TABLE IF NOT EXISTS daily_coverage_by_source (
 )
 ENGINE = AggregatingMergeTree()
 ORDER BY (day_utc, source_id)
+"#;
+
+/// Multiresolution directional H3 flow summary table (M4).
+///
+/// Base resolution is H3 res 6 (~3.23 km edge, ~36.1 km^2 area) per UTC hour,
+/// altitude band (`0..5`, `255` = invalid/missing airborne altitude), and 45-degree
+/// directional octant (`0..7`, `8` = undirected/ground).
+///
+/// - Rolls up cleanly to H3 res 5 (`h3ToParent(h3_res6, 5)`) and H3 res 4 (`h3_res4`).
+/// - Preserves opposing traffic directions in separate `dir_bin` rows (no vector cancellation).
+/// - Distinguishes raw `observation_count`, distinct `aircraft_state` (`uniqState`), and
+///   hourly `crossing_count` (`toUInt32(uniq(aircraft_id))` per hour+cell+band+direction)
+///   so unequal ADS-B sampling rates never inflate measured traffic density.
+/// - Rebuilt per `source_id` atomically on import/backfill for exact retry/delete semantics.
+pub const DDL_FLOW_CELLS_HOURLY: &str = r#"
+CREATE TABLE IF NOT EXISTS flow_cells_hourly (
+    hour_utc DateTime('UTC') CODEC(DoubleDelta, ZSTD(3)),
+    source_id UInt32 CODEC(ZSTD(3)),
+    h3_res4 UInt64 CODEC(ZSTD(3)),
+    h3_res6 UInt64 CODEC(ZSTD(3)),
+    alt_band UInt8 CODEC(ZSTD(3)),
+    dir_bin UInt8 CODEC(ZSTD(3)),
+    observation_count UInt64 CODEC(ZSTD(3)),
+    aircraft_state AggregateFunction(uniq, String) CODEC(ZSTD(3)),
+    crossing_count UInt32 CODEC(ZSTD(3)),
+    sum_lat Float64 CODEC(ZSTD(3)),
+    sum_lon Float64 CODEC(ZSTD(3)),
+    sum_alt_m Float64 CODEC(ZSTD(3)),
+    alt_count UInt64 CODEC(ZSTD(3)),
+    sum_sin Float64 CODEC(ZSTD(3)),
+    sum_cos Float64 CODEC(ZSTD(3)),
+    dir_count UInt64 CODEC(ZSTD(3)),
+    sum_speed_kt Float64 CODEC(ZSTD(3)),
+    speed_count UInt64 CODEC(ZSTD(3)),
+    sum_vrate_fpm Float64 CODEC(ZSTD(3)),
+    vrate_count UInt64 CODEC(ZSTD(3)),
+    climb_obs UInt64 CODEC(ZSTD(3)),
+    descent_obs UInt64 CODEC(ZSTD(3)),
+    cruise_obs UInt64 CODEC(ZSTD(3)),
+    ground_obs UInt64 CODEC(ZSTD(3))
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(hour_utc)
+ORDER BY (h3_res4, hour_utc, h3_res6, alt_band, dir_bin, source_id)
+SETTINGS index_granularity = 8192
 "#;

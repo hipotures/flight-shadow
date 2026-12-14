@@ -46,3 +46,9 @@ Per the Continuous Implementation Strategy, automated tests and simulated WebXR 
 - [ ] **Adaptive LOD transitions**: In `Auto LOD`, zoom smoothly from 500 km (Regional coastlines/borders/rivers) → 60 km (Local roads/waterways) → 8 km close-up at EPKK, EGLL, or KJFK (Airport taxiways, aprons, terminals, hangars). Confirm smooth transitions with no head-tracking hitches.
 - [ ] **Independent Map Brightness**: Hold `MAP BRIGHT -/+` in `VR SETTINGS & COMFORT`. Confirm the geographic lines brighten/dim cleanly without altering trajectory glow/luminance.
 - [ ] **Visual balance & zero z-fighting**: Confirm OurAirports runways sit cleanly on top of OSM taxiways/aprons with no shimmering or z-fighting, and that changing `VERT LIFT` never distorts the ground map.
+
+## 8. M4 — Multiresolution Flow & 7-Day Archive
+
+- [ ] **Four visualization modes in VR**: Open `VR SETTINGS & COMFORT` → test all 5 buttons under `FLOW VISUALIZATION (M4)` (`Trajectories`, `Agg. Streams`, `Corridors`, `3D Vectors`, `Auto Flow`). Confirm smooth non-blocking Web Worker loading with zero head-tracking hitches.
+- [ ] **Opposing flow separation & 3D depth**: In `Agg. Streams`, `Corridors`, and `3D Vectors` at EGLL or KJFK (`250 km`, `7 days`), confirm opposing cyan and amber flows remain visually distinct, respect curved Earth geometry and `VERT LIFT`, and maintain comfortable 72+ Hz stereoscopic frame pacing.
+- [ ] **Auto Multiresolution & individual inspection**: In `Auto Flow`, confirm smooth transition between `Corridors` (wide/multi-day) and `Trajectories` (close-up `50 km 1h`), and verify selecting an individual trajectory and flagging it for investigation still works cleanly.

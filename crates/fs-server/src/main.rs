@@ -72,6 +72,9 @@ async fn main() -> Result<()> {
     if let Err(e) = store.ensure_investigations_table().await {
         tracing::warn!("could not ensure trajectory_investigations table on startup: {e:#}");
     }
+    if let Err(e) = store.ensure_flow_table().await {
+        tracing::warn!("could not ensure flow_cells_hourly table on startup: {e:#}");
+    }
 
     let t_geo = std::time::Instant::now();
     let geo_store = match GeoTileProvider::open_auto(&s.geo_dir, 256) {

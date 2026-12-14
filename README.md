@@ -68,8 +68,22 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [M2 desktop visualization validation and screenshots](docs/m2-validation.md)
 - [M3 Meta Quest 3 WebXR integration and acceptance checklist](docs/vr-quest3.md)
 - [M3.1 physical Quest 3 feedback, root-cause analysis, and visual styles](docs/m3.1-headset-feedback.md)
+- [M4 multiresolution flow and 7-day archive benchmarks](docs/m4-multiresolution-flow.md)
+- [Automated workload replay and regression benchmarking](docs/performance-benchmarking.md)
 - [M5 Live Sky & Georeferenced Mixed Reality design](docs/live-sky.md)
 - [Agent contribution instructions](AGENTS.md)
+
+## Performance Benchmarking
+
+Run deterministic API + ClickHouse benchmarks and regression checks without an AI agent or browser:
+
+```bash
+CLICKHOUSE_PASSWORD=<password> python3 scripts/benchmark.py run --profile quick --flush-logs
+python3 scripts/benchmark.py compare reports/benchmarks/<baseline> reports/benchmarks/<candidate>
+python3 scripts/benchmark.py history
+```
+
+See [docs/performance-benchmarking.md](docs/performance-benchmarking.md) for all profiles (`quick`, `full`, `concurrent`, `scaling`, `mixed`) and report schemas.
 
 ## Candidate data sources
 

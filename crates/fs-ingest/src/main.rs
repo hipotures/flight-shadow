@@ -55,7 +55,7 @@ enum Command {
         import_id: String,
         #[arg(long, default_value = "")]
         source_url: String,
-        #[arg(long, default_value_t = 250_000)]
+        #[arg(long, default_value_t = 1_000_000)]
         batch_size: usize,
         #[arg(long, default_value_t = false)]
         force: bool,
@@ -68,6 +68,8 @@ enum Command {
     },
     /// Backfill `daily_coverage_by_source` for all completed ADS-B imports without reimporting.
     BackfillCoverage,
+    /// Backfill `flow_cells_hourly` multiresolution flow aggregates for all completed ADS-B imports.
+    BackfillFlow,
     /// Show storage statistics and available UTC dates.
     Stats,
 }
@@ -366,6 +368,8 @@ async fn main() -> Result<()> {
                 Ok(()) => {
                     info!("Updating daily_coverage_by_source for source_id={source_id}...");
                     store.rebuild_daily_coverage_for_source(source_id).await?;
+                    info!("Updating flow_cells_hourly for source_id={source_id}...");
+                    store.rebuild_flow_cells_for_source(source_id).await?;
 
                     let completed_manifest = ImportManifestRow {
                         import_id: import_id.clone(),
@@ -444,6 +448,20 @@ async fn main() -> Result<()> {
                 "completed_source_ids": source_ids,
                 "elapsed_sec": t0.elapsed().as_secs_f64(),
                 "availability": days,
+            });
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::BackfillFlow => {
+            store.ensure_schema().await?;
+            let t0 = Instant::now();
+            let per_source = store.backfill_flow_cells_all_completed().await?;
+            let stats = store.table_storage_stats("flow_cells_hourly").await?;
+            let summary = serde_json::json!({
+                "status": "backfilled",
+                "sources_processed": per_source.len(),
+                "per_source_sec": per_source,
+                "elapsed_sec": t0.elapsed().as_secs_f64(),
+                "flow_cells_hourly": stats,
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }

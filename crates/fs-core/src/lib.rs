@@ -1,6 +1,7 @@
 //! Core domain models, parsers, geospatial helpers, and trajectory segmentation for FlightShadow.
 
 pub mod airports;
+pub mod flow;
 pub mod geo;
 pub mod geo_layers;
 pub mod readsb;

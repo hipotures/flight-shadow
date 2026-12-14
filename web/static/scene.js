@@ -6,6 +6,7 @@
 
 import { FEET_TO_METERS, LocalEnuFrame } from './geo.js';
 import { GeoLayerManager } from './geo-layer.js';
+import { FlowLayerManager } from './flow-layer.js';
 import {
   buildParallelTransportFrames,
   computeStabilizedHeading,
@@ -206,6 +207,10 @@ export class FlightShadowScene {
     this.tracksGroup = new this.THREE.Group();
     this.tracksGroup.name = 'trajectories';
     this.worldObj.add(this.tracksGroup);
+
+    // M4 multiresolution flow layer (Aggregated Streams, Traffic Corridors, 3D Vector Flow Field)
+    this.flowLayer = new FlowLayerManager(this.THREE, this.worldObj);
+    this.effectiveFlowMode = 'individual';
 
     // Minimal XR diagnostic calibration wireframe (toggled via VR Settings to isolate head tracking)
     this.diagnosticGroup = new this.THREE.Group();
@@ -465,6 +470,7 @@ export class FlightShadowScene {
       this.routeMesh.material.uniforms.uVerticalScale.value = this.verticalScale;
     }
     this.headMat.uniforms.uVerticalScale.value = this.verticalScale;
+    if (this.flowLayer) this.flowLayer.setAltExag(this.verticalScale);
     this._updateSelectionSpritePosition();
   }
 
@@ -485,10 +491,24 @@ export class FlightShadowScene {
   setDiagnosticMode(enabled) {
     this.diagnosticMode = !!enabled;
     this.diagnosticGroup.visible = this.diagnosticMode;
-    this.tracksGroup.visible = !this.diagnosticMode;
+    this.tracksGroup.visible = !this.diagnosticMode && this.effectiveFlowMode === 'individual';
+    if (this.flowLayer) {
+      this.flowLayer.root.visible = !this.diagnosticMode && this.effectiveFlowMode !== 'individual';
+    }
     this.contextGroup.visible = !this.diagnosticMode && this.geoLayer.mode !== 'off' && this.contextVisible;
     this.geoLayer.root.visible = !this.diagnosticMode && this.geoLayer.mode !== 'off' && this.geoLayer.mode !== 'grid';
     this.nearbyGroup.visible = !this.diagnosticMode;
+  }
+
+  setFlowMode(effectiveMode) {
+    this.effectiveFlowMode = effectiveMode || 'individual';
+    this.tracksGroup.visible = !this.diagnosticMode && this.effectiveFlowMode === 'individual';
+    if (this.flowLayer) {
+      this.flowLayer.root.visible = !this.diagnosticMode && this.effectiveFlowMode !== 'individual';
+      this.flowLayer.setActiveMode(this.effectiveFlowMode);
+      this.flowLayer.setAltExag(this.verticalScale);
+      this.flowLayer.setIntensity(this.intensity);
+    }
   }
 
   setGeoMode(mode) {
@@ -2452,6 +2472,10 @@ export class FlightShadowScene {
     if (this.routeMesh && this.routeMesh.material.uniforms.uAnimTime) {
       this.routeMesh.material.uniforms.uAnimTime.value = this.animTimeSec;
     }
+    if (this.flowLayer && this.effectiveFlowMode !== 'individual') {
+      this.flowLayer.setIntensity(this.intensity);
+      this.flowLayer.tick(dtSec, true);
+    }
 
     // Smooth WASD / QE keyboard navigation on desktop
     if (!this.sceneEl.is('vr-mode') && this.keys.size > 0) {
@@ -2734,6 +2758,9 @@ export class FlightShadowScene {
       geometryRebuildCount: this.geometryRebuildCount,
       diagnosticMode: this.diagnosticMode,
       geo: this.geoLayer ? this.geoLayer.getMetrics() : null,
+      flowMode: this.effectiveFlowMode,
+      flow: this.flowLayer ? { ...this.flowLayer.stats } : null,
+      flowMeta: this.flowLayer ? this.flowLayer.meta : null,
       pipeline: { ...this.lastPipelineStats },
       trailWidthKm: this.trailWidthKm,
       contextVisible: this.contextVisible,

@@ -107,6 +107,8 @@
                 <option value="21600">6 hours</option>
                 <option value="43200">12 hours</option>
                 <option value="86400">24 hours</option>
+                <option value="259200">3 days (Flow)</option>
+                <option value="604800">7 days (Flow)</option>
               </select>
             </div>
             <div>
@@ -138,6 +140,16 @@
 
         <!-- Shader & Fountain Controls -->
         <section class="fs-section">
+          <div class="fs-label-row">
+            <label class="fs-label" for="flow-mode-select">Visualization</label>
+            <select id="flow-mode-select" class="tm-select fs-select fs-select--compact" data-tm-tip="M4 multiresolution visualization mode">
+              <option value="individual" selected>Individual Trajectories</option>
+              <option value="streams">Aggregated Streams</option>
+              <option value="corridors">Traffic Corridors</option>
+              <option value="flow_field">3D Vector Flow Field</option>
+              <option value="auto">Auto Multiresolution</option>
+            </select>
+          </div>
           <div class="fs-grid-2">
             <div>
               <label class="fs-label" for="mode-select">Display Mode</label>
@@ -275,6 +287,7 @@
           </div>
         </div>
         <div class="fs-meta-line fs-mono" id="stat-net">API: —</div>
+        <div class="fs-meta-line fs-mono" id="flow-banner" hidden style="color:#7dd3fc; margin-top:4px;"></div>
         <div class="fs-limit-banner fs-mono" id="limit-banner" hidden>⚠ Point limit reached — narrow time window or radius for complete trajectories</div>
         <div class="fs-legend" id="color-legend">
           <span class="fs-swatch fs-swatch--climb"></span><span>Climb / Dep</span>

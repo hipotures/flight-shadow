@@ -1,5 +1,6 @@
 //! Dedicated ClickHouse data access layer for FlightShadow.
 
+pub mod flow;
 pub mod investigations;
 pub mod queries;
 pub mod rows;

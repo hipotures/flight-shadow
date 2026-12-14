@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 clickhouse.workspace = true
 fs-core = { path = "../fs-core" }
 h3o.workspace = true

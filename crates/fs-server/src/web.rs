@@ -8,9 +8,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use fs_clickhouse::flow::{FlowQueryParams, FlowSourceMode};
 use fs_clickhouse::investigations::{CreateInvestigationInput, UpdateInvestigationInput};
 use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
 use fs_clickhouse::{QueryTag, next_id};
+use fs_core::flow::encode_fsf1;
 use fs_core::geo_layers::GeoLod;
 use fs_core::segmentation::{
     SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
@@ -888,6 +890,127 @@ async fn get_geo_tile(
     Ok(resp)
 }
 
+#[derive(Deserialize)]
+struct FlowQuery {
+    lat: f64,
+    lon: f64,
+    #[serde(default = "default_flow_radius")]
+    radius_km: f64,
+    start: String,
+    end: String,
+    h3_res: Option<u8>,
+    min_alt_ft: Option<i32>,
+    max_alt_ft: Option<i32>,
+    source: Option<String>,
+    max_cells: Option<u64>,
+}
+
+fn default_flow_radius() -> f64 {
+    100.0
+}
+
+fn parse_flow_params(q: &FlowQuery) -> std::result::Result<FlowQueryParams, ApiError> {
+    if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lon) {
+        return Err(bad_request("lat/lon out of range"));
+    }
+    if !(5.0..=1000.0).contains(&q.radius_km) {
+        return Err(bad_request("radius_km must be between 5 and 1000"));
+    }
+    let start_ms = parse_utc_ms(&q.start).ok_or_else(|| bad_request("invalid start timestamp"))?;
+    let end_ms = parse_utc_ms(&q.end).ok_or_else(|| bad_request("invalid end timestamp"))?;
+    if end_ms <= start_ms {
+        return Err(bad_request("end must be strictly greater than start"));
+    }
+    // Allow up to 31 days for multiresolution flow aggregation.
+    if end_ms - start_ms > 31 * 86_400_000 {
+        return Err(bad_request("flow window must not exceed 31 days"));
+    }
+    if let Some(res) = q.h3_res
+        && !(4..=7).contains(&res)
+    {
+        return Err(bad_request("h3_res must be between 4 and 7"));
+    }
+    Ok(FlowQueryParams {
+        center_lat: q.lat,
+        center_lon: q.lon,
+        radius_km: q.radius_km,
+        start_ms,
+        end_ms,
+        h3_res: q.h3_res,
+        min_alt_ft: q.min_alt_ft,
+        max_alt_ft: q.max_alt_ft,
+        source: FlowSourceMode::from_str_opt(q.source.as_deref()),
+        max_cells: q.max_cells.unwrap_or(6_000).clamp(100, 20_000),
+    })
+}
+
+async fn query_flow_json(
+    State(app): State<AppState>,
+    Query(q): Query<FlowQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let params = parse_flow_params(&q)?;
+    let win_h = (params.end_ms - params.start_ms) as f64 / 3_600_000.0;
+    let tag = QueryTag::new("flow_field_json", &req_id, "/api/v1/flow").with_detail(format!(
+        "r={:.0}km,w={:.1}h,res={:?},src={:?}",
+        params.radius_km, win_h, params.h3_res, params.source
+    ));
+
+    let t_db = Instant::now();
+    let (resp, qids) = app
+        .store
+        .query_flow_field_tagged(&params, Some(&tag))
+        .await
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    let payload = serde_json::to_value(&resp).map_err(|e| internal_error(e.into()))?;
+    json_with_observability(payload, &req_id, &qids, t0, db_ms, 0.0)
+}
+
+async fn query_flow_bin(
+    State(app): State<AppState>,
+    Query(q): Query<FlowQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let params = parse_flow_params(&q)?;
+    let win_h = (params.end_ms - params.start_ms) as f64 / 3_600_000.0;
+    let tag = QueryTag::new("flow_field_bin", &req_id, "/api/v1/flow.bin").with_detail(format!(
+        "r={:.0}km,w={:.1}h,res={:?},src={:?}",
+        params.radius_km, win_h, params.h3_res, params.source
+    ));
+
+    let t_db = Instant::now();
+    let (flow_resp, qids) = app
+        .store
+        .query_flow_field_tagged(&params, Some(&tag))
+        .await
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    let t_ser = Instant::now();
+    let bytes = encode_fsf1(&flow_resp);
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let timings = StageTimings {
+        db_ms,
+        process_ms: 0.0,
+        serialize_ms,
+        total_ms,
+    };
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response();
+    attach_observability_headers(&mut resp, &req_id, &qids, &timings);
+    Ok(resp)
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -934,6 +1057,8 @@ pub async fn router(app: AppState) -> Result<Router> {
         )
         .route("/api/v1/geo/status", get(get_geo_status))
         .route("/api/v1/geo/tile/{lod}/{tx}/{ty}", get(get_geo_tile))
+        .route("/api/v1/flow", get(query_flow_json))
+        .route("/api/v1/flow.bin", get(query_flow_bin))
         .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             let headers = response.headers_mut();
