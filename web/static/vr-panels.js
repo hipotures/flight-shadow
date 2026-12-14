@@ -1275,25 +1275,30 @@ export class VrPanelRig {
       const liveOn = Boolean(this.actions.isLiveSkyActive && this.actions.isLiveSkyActive());
       const calArmed = Boolean(this.actions.isLiveCalibrationArmed && this.actions.isLiveCalibrationArmed());
       drawText(c, 'LIVE SKY & TRUE-NORTH CALIBRATION (M5)', 28, 774, { size: 17, weight: 700, color: '#38bdf8' });
-      p.button(c, 28, 784, 210, 44, liveOn ? 'Live Sky: ON' : 'Live Sky: OFF', () => this.actions.toggleLiveSkyMode && this.actions.toggleLiveSkyMode(), {
+      p.button(c, 28, 784, 176, 44, liveOn ? 'Live Sky: ON' : 'Live Sky: OFF', () => this.actions.toggleLiveSkyMode && this.actions.toggleLiveSkyMode(), {
         active: liveOn,
         accent: liveOn,
         fontSize: 16,
         hoverWidget: hov,
       });
-      p.button(c, 250, 784, 260, 44, calArmed ? 'Aim Landmark + Trig!' : 'Calibrate True North', () => this.actions.armLiveCalibration && this.actions.armLiveCalibration(), {
+      p.button(c, 214, 784, 214, 44, calArmed ? 'Aim + Trigger!' : 'Calibrate North', () => this.actions.armLiveCalibration && this.actions.armLiveCalibration(), {
         warn: calArmed,
         fontSize: 16,
         hoverWidget: hov,
       });
-      p.button(c, 522, 784, 168, 44, 'Yaw -0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(-0.5), {
+      p.button(c, 438, 784, 118, 44, 'Yaw -0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(-0.5), {
         mono: true,
-        fontSize: 16,
+        fontSize: 15,
         hoverWidget: hov,
       });
-      p.button(c, 702, 784, 170, 44, 'Yaw +0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(0.5), {
+      p.button(c, 566, 784, 118, 44, 'Yaw +0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(0.5), {
         mono: true,
-        fontSize: 16,
+        fontSize: 15,
+        hoverWidget: hov,
+      });
+      p.button(c, 694, 784, 178, 44, 'Exit -> AR (MR)', () => this.actions.switchToArFromVr && this.actions.switchToArFromVr(), {
+        accent: true,
+        fontSize: 15,
         hoverWidget: hov,
       });
 

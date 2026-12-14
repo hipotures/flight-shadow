@@ -1494,6 +1494,12 @@ async function boot() {
         return null;
       },
       adjustLiveYawTrim: (delta) => liveSky && liveSky.adjustFineYaw(delta),
+      switchToArFromVr: () => {
+        setAppMode('live');
+        if (sceneEl.is('vr-mode')) {
+          sceneEl.exitVR();
+        }
+      },
     };
 
     vrPanels = new VrPanelRig(window.THREE, panelsEl.object3D, rigEl.object3D, sceneEl.object3D, vrActions);
@@ -1671,30 +1677,51 @@ async function boot() {
       if (!navigator.xr || !xrCapabilities.immersiveAr) return;
       try {
         setAppMode('live');
-        const session = await navigator.xr.requestSession('immersive-ar', {
-          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
-        });
-        activeArSession = session;
         if (sceneEl.renderer) {
           sceneEl.renderer.setClearColor(0x000000, 0.0);
-          sceneEl.removeAttribute('background');
-          await sceneEl.renderer.xr.setSession(session);
         }
+        sceneEl.removeAttribute('background');
         liveSky.setPassthroughVisuals(true, false);
+
+        if (typeof sceneEl.enterAR === 'function') {
+          await sceneEl.enterAR();
+        } else {
+          const session = await navigator.xr.requestSession('immersive-ar', {
+            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+          });
+          activeArSession = session;
+          if (sceneEl.renderer) {
+            await sceneEl.renderer.xr.setSession(session);
+          }
+          if (vrControls) vrControls.onEnterVr();
+          session.addEventListener('end', () => {
+            activeArSession = null;
+            if (vrControls) vrControls.onExitVr();
+          });
+        }
+
         const refSpace = sceneEl.renderer?.xr?.getReferenceSpace?.();
         if (refSpace) {
           refSpace.addEventListener('reset', () => liveSky.flagReferenceSpaceReset());
         }
-        session.addEventListener('end', () => {
-          activeArSession = null;
-          liveSky.setPassthroughVisuals(false, false);
-          if (sceneEl.renderer) {
-            sceneEl.renderer.setClearColor(0x02050b, 1.0);
-            sceneEl.setAttribute('background', 'color: #02050b');
-          }
-        });
+        sceneEl.addEventListener(
+          'exit-vr',
+          () => {
+            liveSky.setPassthroughVisuals(false, false);
+            if (sceneEl.renderer) {
+              sceneEl.renderer.setClearColor(0x02050b, 1.0);
+              sceneEl.setAttribute('background', 'color: #02050b');
+            }
+          },
+          { once: true },
+        );
       } catch (err) {
         console.warn('immersive-ar session entry failed:', err);
+        liveSky.setPassthroughVisuals(false, false);
+        if (sceneEl.renderer) {
+          sceneEl.renderer.setClearColor(0x02050b, 1.0);
+          sceneEl.setAttribute('background', 'color: #02050b');
+        }
       }
     }
 
@@ -1892,6 +1919,7 @@ async function boot() {
     if ($('btn-live-yaw-plus')) $('btn-live-yaw-plus').addEventListener('click', () => liveSky.adjustFineYaw(0.5));
     if ($('btn-live-yaw-flip')) $('btn-live-yaw-flip').addEventListener('click', () => liveSky.adjustFineYaw(180));
     if ($('btn-enter-ar')) $('btn-enter-ar').addEventListener('click', enterLiveArSession);
+    if ($('btn-floating-ar')) $('btn-floating-ar').addEventListener('click', enterLiveArSession);
     if ($('btn-sim-passthrough')) {
       $('btn-sim-passthrough').addEventListener('click', () => {
         setSimulatedPassthrough(!liveSky.simulatedPassthrough);
@@ -1966,6 +1994,7 @@ async function boot() {
       xrCapabilities = caps;
       const capEl = $('live-xr-cap');
       const arBtn = $('btn-enter-ar');
+      const floatAr = $('btn-floating-ar');
       if (capEl) {
         capEl.textContent = caps.immersiveAr
           ? 'AR Passthrough Ready'
@@ -1974,6 +2003,7 @@ async function boot() {
             : 'Desktop / No XR';
       }
       if (arBtn) arBtn.disabled = !caps.immersiveAr;
+      if (floatAr) floatAr.hidden = !caps.immersiveAr;
     });
 
     loadObserverProfiles();

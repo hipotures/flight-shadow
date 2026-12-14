@@ -368,6 +368,18 @@ a-scene {
   bottom: 14px !important;
 }
 
+.fs-floating-ar {
+  position: fixed;
+  right: 84px;
+  bottom: 16px;
+  z-index: 9999;
+  padding: 8px 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  pointer-events: auto;
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.35);
+}
+
 .fs-coverage {
   font-size: 0.68rem;
   padding: 2px 6px;
