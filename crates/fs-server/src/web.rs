@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use fs_clickhouse::investigations::{CreateInvestigationInput, UpdateInvestigationInput};
 use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
 use fs_clickhouse::{QueryTag, next_id};
+use fs_core::geo_layers::GeoLod;
 use fs_core::segmentation::{
     SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
 };
@@ -835,6 +836,48 @@ async fn update_investigation(
     )
 }
 
+async fn get_geo_status(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let sum = app.geo_store.summary();
+    json_with_observability(json!(sum), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn get_geo_tile(
+    State(app): State<AppState>,
+    Path((lod_str, tx, ty)): Path<(String, i32, i32)>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let lod = GeoLod::from_str_name(&lod_str)
+        .ok_or_else(|| bad_request("lod must be one of: regional, local, airport"))?;
+    if !(-4000..=4000).contains(&tx) || !(-2000..=2000).contains(&ty) {
+        return Err(bad_request("tile coordinates out of range"));
+    }
+
+    let t_ser = Instant::now();
+    let bytes = app.geo_store.encode_tile_fsg1(lod, tx, ty);
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let timings = StageTimings {
+        db_ms: 0.0,
+        process_ms: 0.0,
+        serialize_ms,
+        total_ms,
+    };
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        bytes,
+    )
+        .into_response();
+    attach_observability_headers(&mut resp, &req_id, &[], &timings);
+    Ok(resp)
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -879,6 +922,8 @@ pub async fn router(app: AppState) -> Result<Router> {
             "/api/v1/investigations/{id}",
             get(get_investigation).patch(update_investigation),
         )
+        .route("/api/v1/geo/status", get(get_geo_status))
+        .route("/api/v1/geo/tile/{lod}/{tx}/{ty}", get(get_geo_tile))
         .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             let headers = response.headers_mut();

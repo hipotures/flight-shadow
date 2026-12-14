@@ -2,6 +2,7 @@
 
 pub mod airports;
 pub mod geo;
+pub mod geo_layers;
 pub mod readsb;
 pub mod segmentation;
 

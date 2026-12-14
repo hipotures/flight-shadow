@@ -5,8 +5,10 @@ mod web;
 use anyhow::Result;
 use clap::Parser;
 use fs_clickhouse::{ClickHouseConfig, ClickHouseStore};
+use fs_core::geo_layers::GeoTileStore;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::info;
 
 #[derive(Parser)]
@@ -16,6 +18,8 @@ struct Settings {
     bind: SocketAddr,
     #[arg(long, env = "FS_WEB_DIR", default_value = "./web")]
     web_dir: PathBuf,
+    #[arg(long, env = "FS_GEO_DIR", default_value = "/home/user/flightshadow-data/geo")]
+    geo_dir: PathBuf,
     #[arg(long, env = "CLICKHOUSE_URL", default_value = "http://127.0.0.1:8123")]
     clickhouse_url: String,
     #[arg(long, env = "CLICKHOUSE_DB", default_value = "flightshadow")]
@@ -30,6 +34,7 @@ struct Settings {
 pub struct AppState {
     pub store: ClickHouseStore,
     pub web_dir: PathBuf,
+    pub geo_store: Arc<GeoTileStore>,
 }
 
 async fn shutdown_signal() {
@@ -68,9 +73,29 @@ async fn main() -> Result<()> {
         tracing::warn!("could not ensure trajectory_investigations table on startup: {e:#}");
     }
 
+    let mut geo_store = GeoTileStore::new();
+    if s.geo_dir.is_dir() {
+        let t_geo = std::time::Instant::now();
+        match geo_store.load_directory(&s.geo_dir) {
+            Ok(()) => {
+                let sum = geo_store.summary();
+                info!(
+                    "loaded local geo vector store in {:.0}ms: {} features (reg={} loc={} apt={} tiles)",
+                    t_geo.elapsed().as_secs_f64() * 1000.0,
+                    sum.total_features,
+                    sum.regional_tiles,
+                    sum.local_tiles,
+                    sum.airport_tiles
+                );
+            }
+            Err(e) => tracing::warn!("failed to load local geo store from {}: {e:#}", s.geo_dir.display()),
+        }
+    }
+
     let app = AppState {
         store,
         web_dir: s.web_dir,
+        geo_store: Arc::new(geo_store),
     };
     let router = web::router(app).await?;
     let listener = tokio::net::TcpListener::bind(s.bind).await?;
