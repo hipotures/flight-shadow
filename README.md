@@ -6,7 +6,7 @@
 
 **Every flight leaves a trace.**
 
-Immersive 3D visualization of historical air traffic through space and time.
+Immersive 3D, VR, and Mixed Reality visualization of live and historical air traffic through space and time.
 
 FlightShadow reveals the otherwise invisible geometry of air traffic. Explore recorded aircraft trajectories from the perspective of an observer at an airport, above a city, or anywhere on Earth. Individual tracks gradually become streams, corridors and volumetric flow structures as the observation scale changes.
 
