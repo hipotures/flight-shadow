@@ -153,6 +153,50 @@ export class VrControllerManager {
       left: makeBeamAndReticle(0xfbbf24),
       right: makeBeamAndReticle(0x38bdf8),
     };
+
+    // Compact head-locked HUD toast sprite for instant controller button confirmation in AR/VR
+    const toastCanvas = document.createElement('canvas');
+    toastCanvas.width = 512;
+    toastCanvas.height = 84;
+    const toastTex = new THREE.CanvasTexture(toastCanvas);
+    const toastMat = new THREE.SpriteMaterial({
+      map: toastTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const toastSprite = new THREE.Sprite(toastMat);
+    toastSprite.position.set(0, -0.22, -1.25);
+    toastSprite.scale.set(0.42, 0.07, 1);
+    toastSprite.renderOrder = 999;
+    toastSprite.visible = false;
+    this.camEl.object3D.add(toastSprite);
+    this.hudToast = {
+      sprite: toastSprite,
+      canvas: toastCanvas,
+      ctx: toastCanvas.getContext('2d'),
+      tex: toastTex,
+      hideAtMs: 0,
+    };
+  }
+
+  _showHudToast(text, accent = '#38bdf8', durationMs = 2200) {
+    if (!this.hudToast) return;
+    const { sprite, canvas, ctx, tex } = this.hudToast;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(4, 14, 28, 0.90)';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.font = '700 28px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(String(text).slice(0, 32), canvas.width / 2, canvas.height / 2);
+    tex.needsUpdate = true;
+    sprite.visible = true;
+    this.hudToast.hideAtMs = performance.now() + durationMs;
   }
 
   _suppressBuiltinLine(el) {
@@ -180,13 +224,29 @@ export class VrControllerManager {
       this.lcEl.addEventListener('gripdown', () => this._onGripDown('left'));
       this.lcEl.addEventListener('gripup', () => this._onGripUp('left'));
       this.lcEl.addEventListener('xbuttondown', () => {
-        this.actions.cycleColorMode();
+        if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive() && this.actions.toggleLiveApproachOnly) {
+          const res = this.actions.toggleLiveApproachOnly();
+          const code = res && res.code ? res.code : 'APT';
+          this._showHudToast(res && res.approachOnly ? `To ${code}: ONLY` : `To ${code}: ALL`, '#fbbf24');
+          this.panelRig.markDirty();
+          this.panelRig.update();
+        } else {
+          this.actions.cycleColorMode();
+        }
         this._pulseHaptic('left', 0.16, 18);
       });
       this.lcEl.addEventListener('ybuttondown', () => {
         const mode = this.panelRig.cycleUiMode(this.inVr);
         const showBeams = this.inVr && mode < 2;
         this._setBeamsVisible(showBeams);
+        if (mode === 0) {
+          this.recenterPanels();
+          this._showHudToast('Panels: SHOWN', '#38bdf8');
+        } else if (mode === 1) {
+          this._showHudToast('Panels: MINIMAL', '#94a3b8');
+        } else {
+          this._showHudToast('Panels: HIDDEN (Y/A to show)', '#94a3b8');
+        }
         this._pulseHaptic('left', 0.18, 20);
       });
       // L-Thumbstick press: Global Labels ON/OFF shortcut (latched + debounced against Quest stick bounce)
@@ -196,7 +256,8 @@ export class VrControllerManager {
         this.leftThumbLatched = true;
         this.lastLabelToggleMs = now;
         if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive() && this.actions.toggleLiveLabels) {
-          this.actions.toggleLiveLabels();
+          const on = this.actions.toggleLiveLabels();
+          this._showHudToast(on ? 'Labels: ON' : 'Labels: OFF', on ? '#22d3ee' : '#94a3b8');
         } else {
           this.actions.toggleLabelsVisible();
         }
@@ -225,13 +286,31 @@ export class VrControllerManager {
       });
       this.rcEl.addEventListener('abuttonup', () => {
         if (this.aButtonHold && !this.aButtonHold.firedReset) {
+          if (this.panelRig.uiMode === 2 || !this.panelRig.root.visible) {
+            this.panelRig.uiMode = 0;
+            this.panelRig.setVisible(true);
+            this._setBeamsVisible(true);
+          }
           this.recenterPanels();
+          this._showHudToast('Panels Recentered', '#38bdf8');
           this._pulseHaptic('right', 0.2, 22);
         }
         this.aButtonHold = null;
       });
       this.rcEl.addEventListener('bbuttondown', () => {
-        this.actions.togglePlay();
+        if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive() && this.actions.selectNearestApproaching) {
+          const picked = this.actions.selectNearestApproaching();
+          if (picked) {
+            const name = picked.callsign || picked.icao_hex.toUpperCase();
+            this._showHudToast(`Picked Approach: ${name}`, '#fbbf24');
+          } else {
+            this._showHudToast('No Approaching Aircraft', '#f59e0b');
+          }
+          this.panelRig.markDirty();
+          this.panelRig.update();
+        } else {
+          this.actions.togglePlay();
+        }
         this._pulseHaptic('right', 0.18, 20);
       });
       // R-Thumbstick press: Clear Selection shortcut
@@ -240,8 +319,12 @@ export class VrControllerManager {
         this.rightThumbLatched = true;
         this.actions.clearSelection();
         this.actions.clearSelectedAirport();
+        if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+          this._showHudToast('Selection Cleared', '#94a3b8');
+        }
         this._pulseHaptic('right', 0.22, 24);
         this.panelRig.markDirty();
+        this.panelRig.update();
       });
       this.rcEl.addEventListener('thumbstickup', () => {
         this.rightThumbLatched = false;
@@ -295,6 +378,13 @@ export class VrControllerManager {
     this.panelRig.setVisible(true);
     this.recenterPanels();
     this.panelRig.markDirty();
+    // Re-run recenter once WebXR delivers the real headset pose (frame 0 is often origin)
+    setTimeout(() => {
+      if (this.inVr && this.panelRig.root.visible) {
+        this.recenterPanels();
+        this.panelRig.update();
+      }
+    }, 650);
   }
 
   /**
@@ -616,6 +706,24 @@ export class VrControllerManager {
     if (hand === 'left') this.leftGrip = true;
     else this.rightGrip = true;
 
+    // Live Sky AR/VR direct grip shortcuts: L-Grip = Night Dim, R-Grip = Switch Provider
+    if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+      if (hand === 'left' && this.actions.toggleLiveNightDim) {
+        const on = this.actions.toggleLiveNightDim();
+        this._showHudToast(on ? 'Night Dim: ON' : 'Night Dim: OFF', '#38bdf8');
+        this._pulseHaptic('left', 0.18, 20);
+        this.panelRig.markDirty();
+        this.panelRig.update();
+      } else if (hand === 'right' && this.actions.cycleLiveProvider) {
+        const nextProv = this.actions.cycleLiveProvider();
+        this._showHudToast(`Provider: ${nextProv}`, '#34d399');
+        this._pulseHaptic('right', 0.2, 22);
+        this.panelRig.markDirty();
+        this.panelRig.update();
+      }
+      return;
+    }
+
     if (this.leftGrip && this.rightGrip && this.lcEl && this.rcEl) {
       this.grabState = null;
       this.lcEl.object3D.getWorldPosition(this.tmpA);
@@ -810,6 +918,21 @@ export class VrControllerManager {
       const nextPlayhead = Math.max(0, Math.min(spanSec, this.twoTrigState.startPlayheadSec + dx * spanSec * 0.8));
       this.actions.setPlayheadSec(nextPlayhead);
       this.panelRig.markDirty();
+    }
+
+    // Auto-hide HUD toast after its timer expires
+    if (this.hudToast && this.hudToast.sprite.visible && performance.now() > this.hudToast.hideAtMs) {
+      this.hudToast.sprite.visible = false;
+    }
+
+    // Live Sky AR/VR: keep georeferenced rig stationary; use L-Stick X for smooth True-North yaw trim
+    if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+      const lx = this._applyDeadzone(this.leftStick.x);
+      if (lx !== 0 && this.actions.adjustLiveFineYaw) {
+        this.actions.adjustLiveFineYaw(lx * 18.0 * dtSec);
+      }
+      this.panelRig.update();
+      return;
     }
 
     // 4. Frame-rate-independent Configurable Comfort Navigation

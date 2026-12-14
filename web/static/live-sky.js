@@ -12,7 +12,7 @@
  * clipping or stereo depth discomfort. Never modifies XR camera tracking.
  */
 
-import { formatAltitude, formatDistance } from './units.js';
+import { formatAltitude, formatDistance, formatSpeed } from './units.js';
 
 export const SKY_DOME_RADIUS_M = 250.0;
 export const KNOTS_TO_MPS = 0.5144444444444445;
@@ -373,6 +373,12 @@ export class LiveSkyLayer {
       this.labelPool.push(sp);
     }
 
+    // Dedicated rich 4-line telemetry card for the currently selected aircraft
+    // (always visible next to the aircraft in the sky, even when general Labels are OFF).
+    this.selectedCalloutSprite = this._makeSelectedCalloutSprite();
+    this.selectedCalloutSprite.visible = false;
+    this.root.add(this.selectedCalloutSprite);
+
     this._tmpMat = new THREE.Matrix4();
     this._tmpPos = new THREE.Vector3();
     this._tmpQuat = new THREE.Quaternion();
@@ -476,6 +482,88 @@ export class LiveSkyLayer {
     ctx.textAlign = 'left';
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(`${altTxt} · ${distTxt}`, 14, 52);
+
+    tex.needsUpdate = true;
+  }
+
+  _makeSelectedCalloutSprite() {
+    const THREE = this.THREE;
+    const c = document.createElement('canvas');
+    c.width = 520;
+    c.height = 172;
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false });
+    const sp = new THREE.Sprite(mat);
+    sp.renderOrder = 25;
+    sp.userData = { canvas: c, ctx: c.getContext('2d'), tex, lastKey: '' };
+    return sp;
+  }
+
+  _updateSelectedCalloutSprite(sp, ac, freshness, isApproaching) {
+    const label = ac.callsign || ac.icao_hex.toUpperCase();
+    const reg = ac.registration ? ` · ${ac.registration}` : '';
+    const route = ac.callsign ? this.routeCache.get(ac.callsign) || null : null;
+    const routeTxt = route && route.route_codes ? route.route_codes : (ac.callsign ? 'Route: lookup…' : 'Route: —');
+    const aptTag = isApproaching && this.nearestAirport ? ` [→ ${this.nearestAirport.code}]` : '';
+    const typeName =
+      route && route.aircraft_type_name
+        ? `${route.aircraft_type_name}${ac.aircraft_type ? ` (${ac.aircraft_type})` : ''}`
+        : ac.aircraft_type || 'Type unknown';
+    const altTxt =
+      ac.alt_m != null
+        ? `${formatAltitude(ac.alt_m / 0.3048)}${ac.alt_source === 'barometric_only' ? ' BARO' : ''}`
+        : ac.on_ground
+          ? 'GND'
+          : 'ALT UNK';
+    const spdTxt = ac.ground_speed_kt != null ? formatSpeed(ac.ground_speed_kt) : '—';
+    const distTxt = formatDistance(ac.slant_range_m / 1000);
+    const badge =
+      freshness === 'LIVE'
+        ? 'LIVE'
+        : freshness === 'PREDICTED'
+          ? `PRED +${Math.round(ac.predAgeS || 0)}s`
+          : `STALE ${Math.round(ac.ageS || 0)}s`;
+
+    const key = `${label}|${reg}|${routeTxt}|${aptTag}|${typeName}|${altTxt}|${spdTxt}|${distTxt}|${badge}`;
+    if (sp.userData.lastKey === key) return;
+    sp.userData.lastKey = key;
+
+    const { ctx, canvas, tex } = sp.userData;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = 'rgba(6, 18, 34, 0.94)';
+    ctx.strokeStyle = isApproaching ? '#fbbf24' : '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+    // Line 1: Callsign + Reg + Freshness badge
+    ctx.font = '700 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(`${label}${reg}`, 16, 12);
+
+    ctx.font = '700 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = freshness === 'LIVE' ? '#34d399' : freshness === 'PREDICTED' ? '#38bdf8' : '#f59e0b';
+    ctx.fillText(badge, canvas.width - 16, 16);
+
+    // Line 2: Origin -> Destination route + approach tag
+    ctx.font = '700 24px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isApproaching ? '#fbbf24' : '#38bdf8';
+    ctx.fillText(`${routeTxt}${aptTag}`, 16, 52);
+
+    // Line 3: Full Aircraft Model Name
+    ctx.font = '600 21px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(typeName.slice(0, 36), 16, 88);
+
+    // Line 4: Altitude · Speed · Distance
+    ctx.font = '500 21px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(`${altTxt} · ${spdTxt} · ${distTxt}`, 16, 124);
 
     tex.needsUpdate = true;
   }
@@ -827,6 +915,7 @@ export class LiveSkyLayer {
     const trailColArr = this.trailLines.geometry.attributes.color.array;
 
     const labelCandidates = [];
+    let selectedCandidate = null;
     this.orderedIcaos.length = 0;
     this.renderedSkyPositions.length = 0;
 
@@ -948,14 +1037,22 @@ export class LiveSkyLayer {
 
       this.orderedIcaos.push(icao);
       this.renderedSkyPositions.push({ icao, localPos: [px, py, pz] });
-      if (this.prefs.showLabels) {
+      if (isSel) {
+        selectedCandidate = {
+          icao,
+          ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
+          freshness: pred.freshness,
+          pos: [px, py, pz],
+          isApproaching,
+        };
+      } else if (this.prefs.showLabels) {
         labelCandidates.push({
           icao,
           ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
           freshness: pred.freshness,
           pos: [px, py, pz],
-          priority: (isSel ? -1e9 : isApproaching ? -1e7 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
-          isSel,
+          priority: (isApproaching ? -1e7 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
+          isSel: false,
         });
       }
       idx++;
@@ -985,7 +1082,28 @@ export class LiveSkyLayer {
     this.trailLines.geometry.attributes.position.needsUpdate = true;
     this.trailLines.geometry.attributes.color.needsUpdate = true;
 
-    // Update uncluttered callout sprites (top 18 closest + selected/hovered)
+    // Dedicated rich callout card for selected aircraft (visible even when Labels are OFF)
+    if (selectedCandidate) {
+      this._updateSelectedCalloutSprite(
+        this.selectedCalloutSprite,
+        selectedCandidate.ac,
+        selectedCandidate.freshness,
+        selectedCandidate.isApproaching,
+      );
+      this.selectedCalloutSprite.userData.icao = selectedCandidate.icao;
+      this.selectedCalloutSprite.position.set(
+        selectedCandidate.pos[0],
+        selectedCandidate.pos[1] + 13.5 * markerScale,
+        selectedCandidate.pos[2],
+      );
+      this.selectedCalloutSprite.scale.set(44 * markerScale, 14.5 * markerScale, 1);
+      this.selectedCalloutSprite.visible = true;
+    } else {
+      this.selectedCalloutSprite.userData.icao = null;
+      this.selectedCalloutSprite.visible = false;
+    }
+
+    // Update uncluttered callout sprites (top 18 closest)
     labelCandidates.sort((a, b) => a.priority - b.priority);
     const maxLabels = Math.min(this.labelPool.length, 18);
     for (let i = 0; i < this.labelPool.length; i++) {
