@@ -86,14 +86,14 @@ class SpatialPanel {
 
     this.tex = new THREE.CanvasTexture(this.canvas);
     this.tex.colorSpace = THREE.SRGBColorSpace;
-    this.tex.anisotropy = 4;
+    this.tex.anisotropy = 8;
 
-    // Hardware depthTest + depthWrite + alphaTest ensures physically accurate
-    // occlusion between panels in both stereo eyes (closer panel always occludes farther).
+    // 100% opaque material (transparent: false) so Quest 3 AR passthrough compositor
+    // treats every panel pixel as solid alpha=1.0 (eliminates premultiplied-alpha bleed/blur/shimmer)
+    // and guarantees physically accurate hardware Z-occlusion in both stereo eyes.
     const mat = new THREE.MeshBasicMaterial({
       map: this.tex,
-      transparent: true,
-      alphaTest: 0.04,
+      transparent: false,
       side: THREE.DoubleSide,
       toneMapped: false,
       depthTest: true,
@@ -110,14 +110,12 @@ class SpatialPanel {
     const c = this.ctx;
     c.clearRect(0, 0, this.pw, this.ph);
 
-    // Sharp Retro-Tech opaque dark panel backing (alpha 0.98 for crisp Z-write occlusion)
-    c.fillStyle = 'rgba(7, 11, 19, 0.98)';
-    roundRect(c, 0, 0, this.pw, this.ph, 12);
-    c.fill();
-    c.strokeStyle = this.isGrabbed ? '#fbbf24' : 'rgba(120, 152, 196, 0.48)';
-    c.lineWidth = this.isGrabbed ? 5 : 3;
-    roundRect(c, 1.5, 1.5, this.pw - 3, this.ph - 3, 12);
-    c.stroke();
+    // Sharp Retro-Tech 100% opaque dark panel backing (solid alpha=1.0 for crisp AR/VR legibility)
+    c.fillStyle = '#070b13';
+    c.fillRect(0, 0, this.pw, this.ph);
+    c.strokeStyle = this.isGrabbed ? '#fbbf24' : '#4a6b94';
+    c.lineWidth = this.isGrabbed ? 6 : 4;
+    c.strokeRect(2, 2, this.pw - 4, this.ph - 4);
 
     // Clearly identifiable draggable top header bar (54 px tall)
     const dragId = `${this.name}:drag`;

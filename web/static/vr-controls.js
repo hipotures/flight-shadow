@@ -9,6 +9,7 @@
 //   R-Click Clear Selection, Hold A Reset Layout, 2nd-trigger/R-Grip+Trigger Direct Airport Teleport).
 // - Airport hover highlighting, laser termination on interactive targets, and empty-space/re-click deselection.
 
+import { formatAltitude, formatDistance, formatSpeed, formatVerticalRate } from './units.js';
 import { computeObserverFacingLocalQuat } from './vr-panels.js';
 
 const DEFAULT_RAY_LENGTH = 4.5;
@@ -178,6 +179,168 @@ export class VrControllerManager {
       tex: toastTex,
       hideAtMs: 0,
     };
+
+    // Crisp 100% opaque Pop-up Flight Card shown directly in front of the user when an aircraft is picked in AR/VR
+    const fcCanvas = document.createElement('canvas');
+    fcCanvas.width = 960;
+    fcCanvas.height = 570;
+    const fcTex = new THREE.CanvasTexture(fcCanvas);
+    fcTex.colorSpace = THREE.SRGBColorSpace;
+    fcTex.anisotropy = 8;
+    const fcMat = new THREE.MeshBasicMaterial({
+      map: fcTex,
+      transparent: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      depthTest: true,
+      depthWrite: true,
+    });
+    const fcMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.50), fcMat);
+    fcMesh.renderOrder = 40;
+    fcMesh.visible = false;
+    this.sceneEl.object3D.add(fcMesh);
+    this.flightCard = {
+      mesh: fcMesh,
+      canvas: fcCanvas,
+      ctx: fcCanvas.getContext('2d'),
+      tex: fcTex,
+      lastKey: '',
+      lastRefreshMs: 0,
+    };
+  }
+
+  showFlightCard(ac, reposition = true) {
+    if (!this.flightCard || !ac) return;
+    if (reposition) {
+      const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
+      camObj.updateWorldMatrix(true, false);
+      const headPos = new this.THREE.Vector3();
+      const headDir = new this.THREE.Vector3();
+      camObj.getWorldPosition(headPos);
+      camObj.getWorldDirection(headDir);
+      // Place 1.50 m directly in front of observer, slightly below eye line so sky stays clear
+      const pos = headPos.clone().addScaledVector(headDir, 1.50);
+      pos.y -= 0.14;
+      this.flightCard.mesh.position.copy(pos);
+      const q = computeObserverFacingLocalQuat(this.THREE, pos, headPos, null, 0.52);
+      this.flightCard.mesh.quaternion.copy(q);
+    }
+    this._paintFlightCard(ac);
+    this.flightCard.mesh.visible = true;
+  }
+
+  hideFlightCard() {
+    if (this.flightCard) {
+      this.flightCard.mesh.visible = false;
+      this.flightCard.lastKey = '';
+    }
+  }
+
+  _paintFlightCard(ac) {
+    const fc = this.flightCard;
+    if (!fc || !ac) return;
+    const label = ac.callsign || (ac.icao_hex || '').toUpperCase();
+    const reg = ac.registration ? ` · ${ac.registration}` : '';
+    const route = ac.route || null;
+    const routeTxt = route && route.route_codes ? route.route_codes : (ac.callsign ? 'Route: lookup…' : 'Route: —');
+    const typeTxt =
+      route && route.aircraft_type_name
+        ? `${route.aircraft_type_name}${ac.aircraft_type ? ` (${ac.aircraft_type})` : ''}`
+        : ac.aircraft_type || 'Type unknown';
+    const altTxt =
+      ac.alt_m != null
+        ? `${formatAltitude(ac.alt_m / 0.3048)}${ac.alt_source === 'barometric_only' ? ' (BARO)' : ''}`
+        : ac.on_ground
+          ? 'ON GROUND'
+          : 'ALT UNKNOWN';
+    const spdTxt = ac.ground_speed_kt != null ? formatSpeed(ac.ground_speed_kt) : '—';
+    const vrTxt = ac.vertical_rate_fpm != null ? formatVerticalRate(ac.vertical_rate_fpm) : '—';
+    const distTxt = ac.slant_range_m != null ? formatDistance(ac.slant_range_m / 1000) : '—';
+    const azEl = `${(ac.azimuth_deg ?? 0).toFixed(0)}° / ${(ac.elevation_deg ?? 0).toFixed(1)}°`;
+    const hdgTxt = ac.track_deg != null ? `${Math.round(ac.track_deg)}°` : '—';
+    const fresh = ac.freshness || 'LIVE';
+    const appr = ac.is_approaching ? 'APPROACH' : '';
+
+    const key = `${label}|${reg}|${routeTxt}|${typeTxt}|${altTxt}|${spdTxt}|${vrTxt}|${distTxt}|${azEl}|${hdgTxt}|${fresh}|${appr}`;
+    if (fc.lastKey === key) return;
+    fc.lastKey = key;
+
+    const { ctx: c, canvas, tex } = fc;
+    const W = canvas.width;
+    const H = canvas.height;
+    // 100% opaque dark background (alpha = 1.0) so AR passthrough never bleeds or shimmers through text
+    c.fillStyle = '#06101e';
+    c.fillRect(0, 0, W, H);
+
+    // Crisp outer border
+    c.strokeStyle = ac.is_approaching ? '#fbbf24' : '#38bdf8';
+    c.lineWidth = 8;
+    c.strokeRect(4, 4, W - 8, H - 8);
+
+    // Top header band
+    c.fillStyle = '#0e1d34';
+    c.fillRect(8, 8, W - 16, 98);
+
+    c.font = '700 46px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#fef08a';
+    c.fillText(`${label}${reg}`, 28, 58);
+
+    c.font = '700 28px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.textAlign = 'right';
+    c.fillStyle = fresh === 'LIVE' ? '#34d399' : fresh === 'PREDICTED' ? '#38bdf8' : '#f59e0b';
+    c.fillText(`${fresh}${appr ? ' · APPROACH' : ''}`, W - 28, 58);
+
+    // Route (Origin -> Destination)
+    c.textAlign = 'left';
+    c.font = '700 40px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = ac.is_approaching ? '#fbbf24' : '#38bdf8';
+    c.fillText(routeTxt, 28, 152);
+
+    // Full Aircraft Model Name
+    c.font = '600 32px "IBM Plex Sans", system-ui, sans-serif';
+    c.fillStyle = '#f8fafc';
+    c.fillText(typeTxt.slice(0, 42), 28, 214);
+
+    // Divider
+    c.fillStyle = '#1e3a5f';
+    c.fillRect(28, 250, W - 56, 3);
+
+    // Telemetry grid (large high-contrast mono)
+    c.font = '600 26px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = '#94a3b8';
+    c.fillText('ALTITUDE', 28, 294);
+    c.fillText('SPEED', 360, 294);
+    c.fillText('VERT RATE', 650, 294);
+
+    c.font = '700 32px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = '#f8fafc';
+    c.fillText(altTxt, 28, 336);
+    c.fillText(spdTxt, 360, 336);
+    c.fillText(vrTxt, 650, 336);
+
+    c.font = '600 24px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = '#94a3b8';
+    c.fillText('DISTANCE', 28, 404);
+    c.fillText('AZIMUTH / ELEV', 360, 404);
+    c.fillText('HEADING', 650, 404);
+
+    c.font = '700 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.fillStyle = '#cbd5e1';
+    c.fillText(distTxt, 28, 444);
+    c.fillText(azEl, 360, 444);
+    c.fillText(hdgTxt, 650, 444);
+
+    // Footer close instruction
+    c.fillStyle = '#0e1d34';
+    c.fillRect(8, H - 64, W - 16, 56);
+    c.font = '600 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.textAlign = 'center';
+    c.fillStyle = '#94a3b8';
+    c.fillText('Trigger on empty sky or R-Stick Click to close', W / 2, H - 36);
+
+    tex.needsUpdate = true;
   }
 
   _showHudToast(text, accent = '#38bdf8', durationMs = 2200) {
@@ -303,6 +466,8 @@ export class VrControllerManager {
           if (picked) {
             const name = picked.callsign || picked.icao_hex.toUpperCase();
             this._showHudToast(`Picked Approach: ${name}`, '#fbbf24');
+            const full = this.actions.getSelectedLiveAircraft && this.actions.getSelectedLiveAircraft();
+            if (full) this.showFlightCard(full, true);
           } else {
             this._showHudToast('No Approaching Aircraft', '#f59e0b');
           }
@@ -319,6 +484,7 @@ export class VrControllerManager {
         this.rightThumbLatched = true;
         this.actions.clearSelection();
         this.actions.clearSelectedAirport();
+        this.hideFlightCard();
         if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
           this._showHudToast('Selection Cleared', '#94a3b8');
         }
@@ -406,6 +572,7 @@ export class VrControllerManager {
 
   onExitVr() {
     this.inVr = false;
+    this.hideFlightCard();
     const uiLayer = document.getElementById('ui-layer');
     if (uiLayer) uiLayer.hidden = false;
 
@@ -635,9 +802,22 @@ export class VrControllerManager {
         const liveHit = this.actions.pickLiveAircraftByRay && this.actions.pickLiveAircraftByRay(ray.origin, ray.dir);
         if (liveHit) {
           this._pulseHaptic(hand, 0.30, 30);
+          const full = this.actions.getSelectedLiveAircraft && this.actions.getSelectedLiveAircraft();
+          if (full) this.showFlightCard(full, true);
           this.panelRig.markDirty();
+          this.panelRig.update();
           return;
         }
+        // Clicked empty sky in Live Sky mode -> close Flight Card & clear selection!
+        if (this.flightCard && this.flightCard.mesh.visible) {
+          this.hideFlightCard();
+          this.actions.clearSelection();
+          this._pulseHaptic(hand, 0.14, 16);
+          this.panelRig.markDirty();
+          this.panelRig.update();
+          return;
+        }
+        return;
       }
       const pickedAp = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
       if (pickedAp) {
@@ -776,6 +956,8 @@ export class VrControllerManager {
 
     let hoverWidget = null;
     let hoveredAirport = null;
+    let hoveredLiveIcao = null;
+    const isLive = Boolean(this.actions.isLiveSkyActive && this.actions.isLiveSkyActive());
 
     // Handle active remote panel drag (smooth roll-free observer-facing orientation)
     if (this.draggingPanel) {
@@ -861,6 +1043,14 @@ export class VrControllerManager {
       if (pHit) {
         if (!hoverWidget && pHit.widget) hoverWidget = pHit.widget;
         this._updateBeamVisual(hand, ray, pHit.distance, true, 0xffffff, pHit.point);
+      } else if (ray && isLive && this.actions.hoverLiveAircraftByRay) {
+        const lHit = this.actions.hoverLiveAircraftByRay(ray.origin, ray.dir);
+        if (lHit) {
+          if (!hoveredLiveIcao) hoveredLiveIcao = lHit.icao;
+          this._updateBeamVisual(hand, ray, Math.min(lHit.distance, 12.0), true, 0xfbbf24, null);
+        } else {
+          this._updateBeamVisual(hand, ray, DEFAULT_RAY_LENGTH, false);
+        }
       } else if (ray) {
         // Check interactive nearby airport target in open space for hover highlight & laser termination
         const apHit = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
@@ -875,6 +1065,20 @@ export class VrControllerManager {
 
     this.panelRig.setHover(hoverWidget);
     this.scene.setHoveredAirport(hoveredAirport ? hoveredAirport.code : null);
+    if (isLive && this.actions.setHoveredLiveAircraft) {
+      this.actions.setHoveredLiveAircraft(hoveredLiveIcao);
+    }
+
+    // Keep open Pop-up Flight Card refreshed with live telemetry & async route lookup
+    if (isLive && this.flightCard && this.flightCard.mesh.visible) {
+      const nowMs = performance.now();
+      if (nowMs - this.flightCard.lastRefreshMs >= 300) {
+        this.flightCard.lastRefreshMs = nowMs;
+        const sel = this.actions.getSelectedLiveAircraft && this.actions.getSelectedLiveAircraft();
+        if (sel) this._paintFlightCard(sel);
+        else this.hideFlightCard();
+      }
+    }
 
     // 2. World scaling & diorama grab
     if (this.twoGripState && this.lcEl && this.rcEl) {

@@ -425,6 +425,7 @@ export class LiveSkyLayer {
     c.width = 320;
     c.height = 96;
     const tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = 8;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
     const sp = new THREE.Sprite(mat);
     sp.userData = { canvas: c, ctx: c.getContext('2d'), tex, lastKey: '' };
@@ -453,8 +454,8 @@ export class LiveSkyLayer {
     const { ctx, canvas, tex } = sp.userData;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Daylight-legible dark glass card with sharp outline
-    ctx.fillStyle = isSelected ? 'rgba(8, 25, 42, 0.92)' : 'rgba(2, 6, 23, 0.78)';
+    // Daylight & AR passthrough-legible 100% opaque dark backing (prevents alpha shimmer in AR)
+    ctx.fillStyle = isSelected ? '#0b1d33' : '#06101e';
     ctx.strokeStyle = isSelected
       ? '#fbbf24'
       : freshness === 'LIVE'
@@ -462,7 +463,7 @@ export class LiveSkyLayer {
         : freshness === 'PREDICTED'
           ? '#38bdf8'
           : '#94a3b8';
-    ctx.lineWidth = isSelected ? 4 : 2.5;
+    ctx.lineWidth = isSelected ? 5 : 3;
     ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
     ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
 
@@ -531,7 +532,7 @@ export class LiveSkyLayer {
     const { ctx, canvas, tex } = sp.userData;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    ctx.fillStyle = 'rgba(6, 18, 34, 0.94)';
+    ctx.fillStyle = '#061222';
     ctx.strokeStyle = isApproaching ? '#fbbf24' : '#38bdf8';
     ctx.lineWidth = 4;
     ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
@@ -1109,14 +1110,15 @@ export class LiveSkyLayer {
           pos: [px, py, pz],
           isApproaching,
         };
-      } else if (this.prefs.showLabels) {
+      } else if (this.prefs.showLabels || isHov) {
         labelCandidates.push({
           icao,
           ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
           freshness: pred.freshness,
           pos: [px, py, pz],
-          priority: (isApproaching ? -1e7 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
+          priority: (isHov ? -1e8 : isApproaching ? -1e7 : 0) + (ac.slant_range_m || 1e6),
           isSel: false,
+          isHov,
         });
       }
       idx++;
@@ -1174,10 +1176,11 @@ export class LiveSkyLayer {
       const sp = this.labelPool[i];
       if (i < maxLabels && i < labelCandidates.length) {
         const c = labelCandidates[i];
-        this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel);
+        this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel || c.isHov);
         sp.userData.icao = c.icao;
-        sp.position.set(c.pos[0], c.pos[1] + 9.5 * markerScale, c.pos[2]);
-        sp.scale.set(28 * markerScale, 8.4 * markerScale, 1);
+        const hovBoost = c.isHov ? 1.38 : 1.0;
+        sp.position.set(c.pos[0], c.pos[1] + (c.isHov ? 11.5 : 9.5) * markerScale, c.pos[2]);
+        sp.scale.set(28 * markerScale * hovBoost, 8.4 * markerScale * hovBoost, 1);
         sp.visible = true;
       } else {
         sp.userData.icao = null;
@@ -1189,25 +1192,34 @@ export class LiveSkyLayer {
     this.drawCalls = 7 + Math.min(maxLabels, labelCandidates.length);
   }
 
+  setHoveredAircraft(icao) {
+    this.hoveredIcao = icao || null;
+  }
+
   /**
    * Raycast a world-space ray against:
-   *  1) Visible aircraft callout label sprites (`labelPool`),
+   *  1) Visible aircraft callout label sprites (`labelPool` + `selectedCalloutSprite`),
    *  2) Batched live aircraft reticles (`reticleMesh`),
-   *  3) Angular cone snap (<= 4.0 degrees) so pointing at distant aircraft in VR/AR is effortless!
+   *  3) Angular cone snap (<= 5.0 degrees) so pointing at distant aircraft in VR/AR is effortless!
    */
   pickWithRay(raycaster) {
     if (!this.active) return null;
     this.root.updateMatrixWorld(true);
 
-    // 1. Direct hit on any visible callout label sprite
-    const visLabels = this.labelPool.filter((sp) => sp.visible && sp.userData.icao);
-    if (visLabels.length > 0) {
-      const lHits = raycaster.intersectObjects(visLabels, false);
-      if (lHits.length > 0) {
-        const icao = lHits[0].object.userData.icao;
-        const entry = this.aircraftMap.get(icao);
-        if (entry) {
-          return { icao, data: entry.data, point: lHits[0].point, distance: lHits[0].distance };
+    // 1. Direct hit on any visible callout label sprite (requires raycaster.camera in Three.js)
+    if (raycaster.camera) {
+      const visLabels = this.labelPool.filter((sp) => sp.visible && sp.userData.icao);
+      if (this.selectedCalloutSprite && this.selectedCalloutSprite.visible && this.selectedCalloutSprite.userData.icao) {
+        visLabels.push(this.selectedCalloutSprite);
+      }
+      if (visLabels.length > 0) {
+        const lHits = raycaster.intersectObjects(visLabels, false);
+        if (lHits.length > 0) {
+          const icao = lHits[0].object.userData.icao;
+          const entry = this.aircraftMap.get(icao);
+          if (entry) {
+            return { icao, data: entry.data, point: lHits[0].point, distance: lHits[0].distance };
+          }
         }
       }
     }
@@ -1224,10 +1236,10 @@ export class LiveSkyLayer {
       }
     }
 
-    // 3. Forgiving angular snap (<= 4.0 deg) for comfortable VR controller pointing
+    // 3. Forgiving angular snap (<= 5.0 deg) for comfortable VR/AR controller pointing
     const rayOrigin = raycaster.ray.origin;
     const rayDir = raycaster.ray.direction;
-    const cosThresh = Math.cos((4.0 * Math.PI) / 180);
+    const cosThresh = Math.cos((5.0 * Math.PI) / 180);
     let bestIcao = null;
     let bestCos = cosThresh;
     let bestPt = null;

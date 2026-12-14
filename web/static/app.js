@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.4';
-import { FlightShadowScene } from './scene.js?v=5.3';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.5';
+import { FlightShadowScene } from './scene.js?v=5.5';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.3';
-import { VrPanelRig } from './vr-panels.js?v=5.3';
+import { VrControllerManager } from './vr-controls.js?v=5.5';
+import { VrPanelRig } from './vr-panels.js?v=5.5';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1493,12 +1493,22 @@ async function boot() {
       pickLiveAircraftByRay: (origin, dir) => {
         if (!liveSky || !liveSky.active) return null;
         const rc = new window.THREE.Raycaster(origin, dir, 0.5, 500);
+        rc.camera = sceneEl.camera || camEl.getObject3D('camera') || null;
         const hit = liveSky.pickWithRay(rc);
         if (hit) {
           liveSky.selectAircraft(hit.icao);
           return hit;
         }
         return null;
+      },
+      hoverLiveAircraftByRay: (origin, dir) => {
+        if (!liveSky || !liveSky.active) return null;
+        const rc = new window.THREE.Raycaster(origin, dir, 0.5, 500);
+        rc.camera = sceneEl.camera || camEl.getObject3D('camera') || null;
+        return liveSky.pickWithRay(rc);
+      },
+      setHoveredLiveAircraft: (icao) => {
+        if (liveSky) liveSky.setHoveredAircraft(icao);
       },
       adjustLiveYawTrim: (delta) => {
         if (liveSky) liveSky.adjustFineYaw(delta);
@@ -1845,6 +1855,9 @@ async function boot() {
         setAppMode('live');
         if (sceneEl.renderer) {
           sceneEl.renderer.setClearColor(0x000000, 0.0);
+          if (sceneEl.renderer.xr && typeof sceneEl.renderer.xr.setFoveation === 'function') {
+            sceneEl.renderer.xr.setFoveation(0);
+          }
         }
         sceneEl.removeAttribute('background');
         liveSky.setPassthroughVisuals(true, false);
