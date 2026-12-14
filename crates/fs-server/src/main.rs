@@ -6,6 +6,7 @@ use anyhow::Result;
 use clap::Parser;
 use fs_clickhouse::{ClickHouseConfig, ClickHouseStore};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use tracing::info;
 
 #[derive(Parser)]
@@ -13,6 +14,8 @@ use tracing::info;
 struct Settings {
     #[arg(long, env = "FS_BIND", default_value = "127.0.0.1:8080")]
     bind: SocketAddr,
+    #[arg(long, env = "FS_WEB_DIR", default_value = "./web")]
+    web_dir: PathBuf,
     #[arg(long, env = "CLICKHOUSE_URL", default_value = "http://127.0.0.1:8123")]
     clickhouse_url: String,
     #[arg(long, env = "CLICKHOUSE_DB", default_value = "flightshadow")]
@@ -26,6 +29,7 @@ struct Settings {
 #[derive(Clone)]
 pub struct AppState {
     pub store: ClickHouseStore,
+    pub web_dir: PathBuf,
 }
 
 async fn shutdown_signal() {
@@ -61,7 +65,10 @@ async fn main() -> Result<()> {
         password: s.clickhouse_password,
     });
 
-    let app = AppState { store };
+    let app = AppState {
+        store,
+        web_dir: s.web_dir,
+    };
     let router = web::router(app).await?;
     let listener = tokio::net::TcpListener::bind(s.bind).await?;
     let addr = listener.local_addr()?;

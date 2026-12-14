@@ -10,16 +10,17 @@ FlightShadow is a visual exploration instrument, not a flight simulator, an air 
 
 ## Project status
 
-**Milestones M0 and M1 implemented.** The Rust (edition 2024) workspace, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), and Laravel Rust / Axum / Tokio HTTP API (`fs-server`) are implemented and validated on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). The 3D/WebXR visualization client (M2+) is not implemented yet.
+**Milestones M0, M1, and M2 implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server`), and browser-based A-Frame / Three.js / WebGL desktop visualization prototype (`web/`, styled with The Mechanics `v0.1.12`) are implemented and validated on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk).
 
-See [docs/benchmarks.md](docs/benchmarks.md) for measured ingestion throughput, compression comparisons, query latencies, and schema decisions.
+See [docs/benchmarks.md](docs/benchmarks.md) for M0/M1 ingestion and ClickHouse schema benchmarks, and [docs/m2-validation.md](docs/m2-validation.md) for M2 rendering metrics and screenshots of EPKK and EGLL.
 
 ## Workspace layout
 
 - `crates/fs-core`: readsb trace parser, OurAirports CSV parsers, WGS84/ECEF/ENU & H3 helpers, defensible trajectory segmentation.
 - `crates/fs-clickhouse`: ClickHouse DDL, RowBinary batch writers, import manifest tracking, spatial/temporal queries.
 - `crates/fs-ingest`: streaming CLI importer (`init-schema`, `import-airports`, `import-adsb`, `stats`).
-- `crates/fs-server`: Laravel Rust + Axum + Tokio HTTP API (`/health/live`, `/health/ready`, `/api/v1/airports/search`, `/api/v1/airports/{code}`, `/api/v1/availability`, `/api/v1/tracks/regional`, `/api/v1/segments/{segment_id}`).
+- `crates/fs-server`: Laravel Rust + Axum + Tokio HTTP API (`/health/*`, `/api/v1/airports/*`, `/api/v1/availability`, `/api/v1/tracks/regional`, `/api/v1/tracks/regional.bin`, `/api/v1/segments/{segment_id}`) and static frontend server.
+- `web/`: native ES module A-Frame / Three.js / WebXR-ready client (`index.html`, `static/{geo,api,shaders,scene,app}.js`, `static/styles.css`) with locally vendored A-Frame `1.7.0` and The Mechanics `v0.1.12`.
 
 ## Planned experience
 
@@ -59,6 +60,7 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [Technology stack and reference projects](docs/technology.md)
 - [Development roadmap and first benchmark](docs/roadmap.md)
 - [M0 & M1 benchmarks and schema decisions](docs/benchmarks.md)
+- [M2 desktop visualization validation and screenshots](docs/m2-validation.md)
 - [Agent contribution instructions](AGENTS.md)
 
 ## Candidate data sources

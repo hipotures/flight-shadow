@@ -9,12 +9,15 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use fs_clickhouse::queries::RegionalQueryParams;
-use fs_core::segmentation::{SegmentationConfig, parse_segment_id, segment_observations};
+use fs_core::segmentation::{
+    SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
+};
 use laravel::http::middleware::TrustHosts;
 use laravel::prelude::{Application, Router as LaravelRouter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 
 pub struct ApiError(StatusCode, String);
 
@@ -137,10 +140,20 @@ struct RegionalTracksQuery {
     max_gap_sec: Option<i64>,
 }
 
-async fn query_regional_tracks(
-    State(app): State<AppState>,
-    Query(q): Query<RegionalTracksQuery>,
-) -> ApiResult {
+struct ResolvedRegionalQuery {
+    start_ms: i64,
+    end_ms: i64,
+    max_points: u64,
+    max_gap_sec: i64,
+    point_count: usize,
+    limit_hit: bool,
+    segments: Vec<TrajectorySegment>,
+}
+
+async fn fetch_regional_segments(
+    app: &AppState,
+    q: &RegionalTracksQuery,
+) -> std::result::Result<ResolvedRegionalQuery, ApiError> {
     if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lon) {
         return Err(bad_request("lat must be in [-90, 90] and lon in [-180, 180]"));
     }
@@ -154,7 +167,6 @@ async fn query_regional_tracks(
     if end_ms <= start_ms {
         return Err(bad_request("half-open interval requires end > start"));
     }
-    // Bound window to 24 hours for raw regional trajectory queries.
     if end_ms - start_ms > 86_400_000 {
         return Err(bad_request(
             "raw regional track queries are bounded to at most 24 hours",
@@ -193,23 +205,125 @@ async fn query_regional_tracks(
     };
     let segments = segment_observations(points, seg_cfg, Some(start_ms), Some(end_ms));
 
+    Ok(ResolvedRegionalQuery {
+        start_ms,
+        end_ms,
+        max_points,
+        max_gap_sec,
+        point_count,
+        limit_hit,
+        segments,
+    })
+}
+
+async fn query_regional_tracks(
+    State(app): State<AppState>,
+    Query(q): Query<RegionalTracksQuery>,
+) -> ApiResult {
+    let resolved = fetch_regional_segments(&app, &q).await?;
+
     Ok(Json(json!({
         "query": {
             "lat": q.lat,
             "lon": q.lon,
             "radius_km": q.radius_km,
-            "start_ms": start_ms,
-            "end_ms": end_ms,
+            "start_ms": resolved.start_ms,
+            "end_ms": resolved.end_ms,
             "min_alt_ft": q.min_alt_ft,
             "max_alt_ft": q.max_alt_ft,
-            "max_points": max_points,
-            "max_gap_sec": max_gap_sec,
+            "max_points": resolved.max_points,
+            "max_gap_sec": resolved.max_gap_sec,
         },
-        "point_count": point_count,
-        "segment_count": segments.len(),
-        "limit_hit": limit_hit,
-        "segments": segments,
+        "point_count": resolved.point_count,
+        "segment_count": resolved.segments.len(),
+        "limit_hit": resolved.limit_hit,
+        "segments": resolved.segments,
     })))
+}
+
+/// Compact binary regional tracks endpoint (`FSB1` little-endian format, 24 bytes/point)
+/// designed for fast GPU buffer ingestion on dense hubs and 24-hour windows.
+async fn query_regional_tracks_bin(
+    State(app): State<AppState>,
+    Query(q): Query<RegionalTracksQuery>,
+) -> std::result::Result<Response, ApiError> {
+    let resolved = fetch_regional_segments(&app, &q).await?;
+
+    let mut seg_meta = Vec::with_capacity(resolved.segments.len());
+    let mut offset: u32 = 0;
+    for seg in &resolved.segments {
+        let count = seg.points.len() as u32;
+        seg_meta.push(json!({
+            "id": seg.segment_id,
+            "icao": seg.aircraft_id,
+            "callsign": seg.callsigns.first(),
+            "start_ms": seg.start_ms,
+            "end_ms": seg.end_ms,
+            "offset": offset,
+            "count": count,
+        }));
+        offset = offset.saturating_add(count);
+    }
+
+    let header_json = serde_json::to_vec(&json!({
+        "start_ms": resolved.start_ms,
+        "end_ms": resolved.end_ms,
+        "point_count": offset,
+        "segment_count": resolved.segments.len(),
+        "limit_hit": resolved.limit_hit,
+        "segments": seg_meta,
+    }))
+    .map_err(|e| internal_error(e.into()))?;
+
+    let meta_len = header_json.len() as u32;
+    let pad = (8 - ((8 + header_json.len()) % 8)) % 8;
+    let point_bytes = (offset as usize) * 24;
+    let mut buf = Vec::with_capacity(8 + header_json.len() + pad + point_bytes);
+
+    buf.extend_from_slice(b"FSB1");
+    buf.extend_from_slice(&meta_len.to_le_bytes());
+    buf.extend_from_slice(&header_json);
+    buf.resize(buf.len() + pad, 0);
+
+    for seg in &resolved.segments {
+        for p in &seg.points {
+            let alt_ft = p.baro_alt_ft.or(p.geom_alt_ft).unwrap_or(i32::MIN);
+            let t_off_ms = p.observed_at_ms.saturating_sub(resolved.start_ms).max(0) as u32;
+            let vrate_i16 = match p.vertical_rate_fpm {
+                Some(v) => v.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16,
+                None => i16::MIN,
+            };
+            let gs_x10 = match p.ground_speed_kt {
+                Some(g) if g.is_finite() && g >= 0.0 => (g * 10.0).round().min(65534.0) as u16,
+                _ => u16::MAX,
+            };
+            let on_ground_code: u8 = match p.on_ground {
+                Some(false) => 0,
+                Some(true) => 1,
+                None => 2,
+            };
+
+            buf.extend_from_slice(&p.latitude_e6.to_le_bytes());
+            buf.extend_from_slice(&p.longitude_e6.to_le_bytes());
+            buf.extend_from_slice(&alt_ft.to_le_bytes());
+            buf.extend_from_slice(&t_off_ms.to_le_bytes());
+            buf.extend_from_slice(&vrate_i16.to_le_bytes());
+            buf.extend_from_slice(&gs_x10.to_le_bytes());
+            buf.push(p.flags);
+            buf.push(on_ground_code);
+            buf.extend_from_slice(&0u16.to_le_bytes());
+        }
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        buf,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -310,13 +424,18 @@ pub async fn router(app: AppState) -> Result<Router> {
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
+    let web_dir = app.web_dir.clone();
     let api = Router::new()
+        .route_service("/", ServeFile::new(web_dir.join("index.html")))
+        .nest_service("/static", ServeDir::new(web_dir.join("static")))
+        .nest_service("/vendor", ServeDir::new(web_dir.join("vendor")))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/api/v1/airports/search", get(search_airports))
         .route("/api/v1/airports/{code}", get(get_airport))
         .route("/api/v1/availability", get(get_availability))
         .route("/api/v1/tracks/regional", get(query_regional_tracks))
+        .route("/api/v1/tracks/regional.bin", get(query_regional_tracks_bin))
         .route("/api/v1/segments/{segment_id}", get(get_segment_detail))
         .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any))
         .layer(axum::middleware::map_response(|mut response: Response| async move {

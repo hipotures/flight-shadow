@@ -26,16 +26,16 @@ Acceptance: a reproducible, validated import with known data coverage and measur
 
 Acceptance: representative queries return correctly grouped and time-ordered observations with measured latency and read volume (validated on EPKK and EGLL).
 
-## M2 — Desktop visualization prototype
+## M2 — Desktop visualization prototype (Completed)
 
-- [ ] Establish the Rust service and browser client using the references in [technology.md](technology.md).
-- [ ] Integrate The Mechanics distribution for browser UI and adapt its visual grammar for spatial controls.
-- [ ] Convert geographic coordinates to a local 3D frame.
-- [ ] Render airport anchors and abstract aircraft paths.
-- [ ] Select a date and move, widen or narrow a time interval.
-- [ ] Support replay, pause, independent playback speed and fading exposure.
-- [ ] Select a trajectory and change spatial scale.
-- [ ] Compare a regional airport and a busy international hub.
+- [x] Establish the Rust service (`fs-server` static serving + compact `FSB1` binary endpoint) and browser client (`web/`) using the references in [technology.md](technology.md).
+- [x] Integrate The Mechanics `v0.1.12` distribution for browser UI and adapt its visual grammar for spatial controls.
+- [x] Convert geographic coordinates to a local 3D ENU frame (`web/static/geo.js`).
+- [x] Render airport anchors, available runway geometry, range rings, and abstract aircraft paths (`web/static/scene.js`, `web/static/shaders.js`).
+- [x] Select a date and move, widen or narrow a time interval.
+- [x] Support replay, pause, independent playback speed and fading exposure (`1 min .. 24 h`, default `60 min`).
+- [x] Select a trajectory and change spatial scale / zoom out to full recorded route.
+- [x] Compare a regional airport (EPKK) and a busy international hub (EGLL) at 1h and 24h windows; see [m2-validation.md](m2-validation.md).
 
 Acceptance: a recognizable airport fountain effect, with readable geometry at different exposure durations. No realistic aircraft models required.
 

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en" data-tm-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlightShadow — Historical Air Traffic Visualization</title>
+  <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
+  <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/vendor/aframe.min.js"></script>
+  <script type="module" src="/vendor/the-mechanics/the-mechanics.js"></script>
+</head>
+<body class="tm-root fs-body">
+  <!-- Full-viewport A-Frame / Three.js / WebXR scene (VRiemann rig pattern) -->
+  <a-scene
+    id="fs-scene"
+    background="color: #02050b"
+    renderer="antialias: true; foveationLevel: 0; preserveDrawingBuffer: true"
+    loading-screen="enabled: false"
+    webxr="optionalFeatures: local-floor, bounded-floor, hand-tracking"
+    vr-mode-ui="enabled: true"
+    keyboard-shortcuts="enterVR: false"
+  >
+    <a-entity id="world" fs-tick></a-entity>
+    <a-entity id="rig" position="0 0 0">
+      <a-entity id="cam" camera="near: 0.1; far: 6000; fov: 54" position="0 22 48"></a-entity>
+      <a-entity id="lc" laser-controls="hand: left"></a-entity>
+      <a-entity id="rc" laser-controls="hand: right"></a-entity>
+    </a-entity>
+  </a-scene>
+
+  <!-- Floating UI Layer (The Mechanics — Sharp Retro-Tech) -->
+  <div id="ui-layer" class="fs-ui">
+    <!-- Top-Left Control Panel -->
+    <aside id="control-panel" class="tm-panel fs-panel fs-panel--left">
+      <header class="tm-panel__head fs-panel__head">
+        <div>
+          <h1 class="tm-panel__title fs-brand">FLIGHTSHADOW</h1>
+          <span class="tm-panel__meta fs-mono" id="airport-subtitle">Loading…</span>
+        </div>
+        <div class="fs-head-actions">
+          <button id="btn-toggle-panel" class="tm-btn tm-btn--sm" data-tm-tip="Toggle controls (H)">Hide</button>
+        </div>
+      </header>
+
+      <div id="panel-body" class="tm-panel__body fs-stack">
+        <!-- Airport Search & Teleport -->
+        <section class="fs-section">
+          <div class="fs-label-row">
+            <label class="fs-label" for="airport-search">Airport Anchor</label>
+            <div class="fs-quick-btns">
+              <button class="tm-btn tm-btn--sm" data-preset-airport="EPKK">EPKK</button>
+              <button class="tm-btn tm-btn--sm" data-preset-airport="EGLL">EGLL</button>
+            </div>
+          </div>
+          <div class="fs-search-wrap">
+            <input
+              id="airport-search"
+              class="tm-input fs-input"
+              type="search"
+              placeholder="Search ICAO, IATA, or name (e.g. Krakow, LHR)…"
+              autocomplete="off"
+            >
+            <div id="airport-results" class="fs-dropdown" hidden></div>
+          </div>
+          <div class="fs-meta-line fs-mono" id="airport-coords">—</div>
+        </section>
+
+        <!-- Historical Date & Window -->
+        <section class="fs-section">
+          <div class="fs-grid-2">
+            <div>
+              <label class="fs-label" for="date-select">UTC Date</label>
+              <select id="date-select" class="tm-select fs-select"></select>
+            </div>
+            <div>
+              <label class="fs-label" for="radius-select">Radius</label>
+              <select id="radius-select" class="tm-select fs-select">
+                <option value="10">10 km</option>
+                <option value="25">25 km</option>
+                <option value="50" selected>50 km</option>
+                <option value="100">100 km</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="fs-grid-2">
+            <div>
+              <label class="fs-label" for="window-width-select">Window Width</label>
+              <select id="window-width-select" class="tm-select fs-select">
+                <option value="900">15 min</option>
+                <option value="3600" selected>1 hour</option>
+                <option value="10800">3 hours</option>
+                <option value="21600">6 hours</option>
+                <option value="43200">12 hours</option>
+                <option value="86400">24 hours</option>
+              </select>
+            </div>
+            <div>
+              <label class="fs-label" for="window-start-slider">Window Start <span class="fs-mono" id="window-start-val">12:00</span></label>
+              <input id="window-start-slider" class="fs-range" type="range" min="0" max="23" step="1" value="12">
+            </div>
+          </div>
+        </section>
+
+        <!-- Altitude Filter -->
+        <section class="fs-section">
+          <div class="fs-label-row">
+            <span class="fs-label">Altitude Filter (ft)</span>
+            <button id="btn-apply-filter" class="tm-btn tm-btn--sm tm-btn--primary">Apply</button>
+          </div>
+          <div class="fs-grid-2">
+            <input id="min-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Min ft" step="1000">
+            <input id="max-alt-input" class="tm-input fs-input fs-mono" type="number" placeholder="Max ft" step="1000">
+          </div>
+        </section>
+
+        <!-- Shader & Fountain Controls -->
+        <section class="fs-section">
+          <div class="fs-grid-2">
+            <div>
+              <label class="fs-label" for="mode-select">Display Mode</label>
+              <select id="mode-select" class="tm-select fs-select">
+                <option value="replay" selected>Replay Trails</option>
+                <option value="static">Accumulated</option>
+              </select>
+            </div>
+            <div>
+              <label class="fs-label" for="color-select">Color Mapping</label>
+              <select id="color-select" class="tm-select fs-select">
+                <option value="0" selected>Fountain Flow</option>
+                <option value="1">Altitude Spectrum</option>
+                <option value="2">Trail Age</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="fs-slider-row">
+            <label class="fs-label" for="intensity-slider">Luminance <span class="fs-mono" id="intensity-val">1.0×</span></label>
+            <input id="intensity-slider" class="fs-range" type="range" min="0.3" max="2.6" step="0.05" value="1.15">
+          </div>
+          <div class="fs-slider-row">
+            <label class="fs-label" for="gamma-slider">Fade Curve γ <span class="fs-mono" id="gamma-val">1.6</span></label>
+            <input id="gamma-slider" class="fs-range" type="range" min="0.5" max="3.5" step="0.1" value="1.6">
+          </div>
+          <div class="fs-grid-2">
+            <div class="fs-slider-row">
+              <label class="fs-label" for="vscale-slider">Vert Lift <span class="fs-mono" id="vscale-val">2.5×</span></label>
+              <input id="vscale-slider" class="fs-range" type="range" min="0.5" max="6.0" step="0.25" value="2.5">
+            </div>
+            <div class="fs-slider-row">
+              <label class="fs-label" for="scale-slider">Scale <span class="fs-mono" id="scale-val">1.0×</span></label>
+              <input id="scale-slider" class="fs-range" type="range" min="0.25" max="3.0" step="0.05" value="1.0">
+            </div>
+          </div>
+        </section>
+
+        <!-- Camera Presets -->
+        <section class="fs-section">
+          <div class="fs-label-row">
+            <span class="fs-label">Camera View</span>
+            <span class="fs-hint">Drag orbit · Shift+drag pan · Wheel zoom</span>
+          </div>
+          <div class="fs-btn-row">
+            <button class="tm-btn tm-btn--sm" data-cam="fountain">Fountain</button>
+            <button class="tm-btn tm-btn--sm" data-cam="top">Top</button>
+            <button class="tm-btn tm-btn--sm" data-cam="horizon">Horizon</button>
+          </div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Top-Right Telemetry & Legend -->
+    <aside class="tm-panel fs-panel fs-panel--right">
+      <div class="tm-panel__body fs-telemetry">
+        <div class="fs-kpi-grid">
+          <div class="fs-kpi">
+            <span class="fs-kpi__label">POINTS</span>
+            <span class="fs-kpi__val fs-mono" id="stat-points">0</span>
+          </div>
+          <div class="fs-kpi">
+            <span class="fs-kpi__label">SEGMENTS</span>
+            <span class="fs-kpi__val fs-mono" id="stat-segments">0</span>
+          </div>
+          <div class="fs-kpi">
+            <span class="fs-kpi__label">ACTIVE</span>
+            <span class="fs-kpi__val fs-mono" id="stat-heads">0</span>
+          </div>
+          <div class="fs-kpi">
+            <span class="fs-kpi__label">FRAME</span>
+            <span class="fs-kpi__val fs-mono" id="stat-fps">—</span>
+          </div>
+        </div>
+        <div class="fs-meta-line fs-mono" id="stat-net">API: —</div>
+        <div class="fs-legend" id="color-legend">
+          <span class="fs-swatch fs-swatch--climb"></span><span>Climb / Dep</span>
+          <span class="fs-swatch fs-swatch--desc"></span><span>Desc / Arr</span>
+          <span class="fs-swatch fs-swatch--cruise"></span><span>Cruise</span>
+        </div>
+      </div>
+
+      <!-- Selected Flight Inspector -->
+      <div id="inspector-panel" class="fs-inspector" hidden>
+        <div class="fs-label-row">
+          <span class="fs-label">Selected Trajectory</span>
+          <button id="btn-clear-selection" class="tm-btn tm-btn--sm">Clear</button>
+        </div>
+        <div id="inspector-body" class="fs-mono fs-inspector__body"></div>
+        <div class="fs-btn-row">
+          <button id="btn-zoom-route" class="tm-btn tm-btn--sm tm-btn--primary">Zoom Full Route</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Bottom Timeline & Independent Exposure Bar -->
+    <footer id="timeline-bar" class="tm-panel fs-panel fs-panel--bottom">
+      <div class="tm-panel__body fs-timeline">
+        <div class="fs-timeline__top">
+          <div class="fs-timeline__transport">
+            <button id="btn-play" class="tm-btn tm-btn--sm tm-btn--primary">Pause</button>
+            <select id="speed-select" class="tm-select fs-select fs-select--compact" aria-label="Playback speed">
+              <option value="1">1×</option>
+              <option value="10">10×</option>
+              <option value="30">30×</option>
+              <option value="60" selected>60×</option>
+              <option value="180">180×</option>
+              <option value="600">600×</option>
+              <option value="1800">1800×</option>
+            </select>
+            <span class="fs-clock fs-mono" id="clock-utc">— UTC</span>
+          </div>
+
+          <div class="fs-exposure-wrap">
+            <label class="fs-label" for="exposure-slider">
+              Exposure <span class="fs-mono fs-accent" id="exposure-val">60 min</span>
+            </label>
+            <input id="exposure-slider" class="fs-range fs-range--exposure" type="range" min="1" max="1440" step="1" value="60">
+          </div>
+        </div>
+
+        <div class="fs-scrubber-wrap">
+          <span class="fs-mono fs-bound" id="bound-start">12:00</span>
+          <input id="playhead-slider" class="fs-range fs-range--playhead" type="range" min="0" max="3600" step="1" value="3600">
+          <span class="fs-mono fs-bound" id="bound-end">13:00</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Loading Indicator -->
+    <div id="loading-pill" class="fs-loading fs-mono" hidden>Loading trajectories…</div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

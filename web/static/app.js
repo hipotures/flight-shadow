@@ -1,0 +1,597 @@
+// FlightShadow M2 desktop visualization application controller.
+
+import {
+  fetchAirportDetail,
+  fetchAvailability,
+  fetchRegionalTracksBin,
+  fetchSegmentDetail,
+  searchAirports,
+} from './api.js';
+import { haversineKm } from './geo.js';
+import { FlightShadowScene } from './scene.js';
+
+const state = {
+  availability: [],
+  airport: null,
+  runways: [],
+  dayUtc: '2026-12-12',
+  radiusKm: 50,
+  windowStartHour: 12,
+  windowWidthSec: 3600,
+  minAltFt: null,
+  maxAltFt: null,
+  playheadSec: 3600,
+  exposureSec: 3600, // Default 60 minutes per docs/vision.md
+  gamma: 1.6,
+  playbackSpeed: 60,
+  playing: true,
+  staticMode: false,
+  colorMode: 0,
+  intensity: 1.15,
+  dataset: null,
+  lastApiStats: null,
+  lastGpuStats: null,
+  selectedSegment: null,
+  abortTracks: null,
+  abortSearch: null,
+  abortSegment: null,
+};
+
+let scene = null;
+
+// DOM references
+const $ = (id) => document.getElementById(id);
+
+function formatUtcTimestamp(ms) {
+  const d = new Date(ms);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(d.getUTCSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} UTC`;
+}
+
+function formatHm(ms) {
+  const d = new Date(ms);
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+function formatExposure(sec) {
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min} min`;
+  const h = (min / 60).toFixed(min % 60 === 0 ? 0 : 1);
+  return `${h} h`;
+}
+
+function getWindowBoundsMs() {
+  const dayStartMs = Date.parse(`${state.dayUtc}T00:00:00Z`);
+  let startHour = state.windowStartHour;
+  if (state.windowWidthSec >= 86400) {
+    startHour = 0;
+  } else {
+    const maxStartHour = Math.max(0, 24 - Math.ceil(state.windowWidthSec / 3600));
+    startHour = Math.min(startHour, maxStartHour);
+  }
+  const startMs = dayStartMs + startHour * 3600 * 1000;
+  const endMs = Math.min(dayStartMs + 86400 * 1000, startMs + state.windowWidthSec * 1000);
+  return { startMs, endMs };
+}
+
+function setLoading(visible, text = 'Loading trajectories…') {
+  const pill = $('loading-pill');
+  pill.textContent = text;
+  pill.hidden = !visible;
+}
+
+function updateClockAndScrubber() {
+  const { startMs, endMs } = getWindowBoundsMs();
+  const spanSec = Math.max(1, (endMs - startMs) / 1000);
+  const slider = $('playhead-slider');
+  slider.max = String(Math.floor(spanSec));
+  slider.value = String(Math.floor(Math.max(0, Math.min(spanSec, state.playheadSec))));
+  $('bound-start').textContent = formatHm(startMs);
+  $('bound-end').textContent = formatHm(endMs);
+  $('clock-utc').textContent = state.staticMode
+    ? `${formatHm(startMs)}–${formatHm(endMs)} UTC`
+    : formatUtcTimestamp(startMs + state.playheadSec * 1000);
+}
+
+function updateStatsPanel() {
+  if (!scene) return;
+  const m = scene.getRenderMetrics();
+  $('stat-points').textContent = state.dataset ? state.dataset.pointCount.toLocaleString() : '0';
+  $('stat-segments').textContent = state.dataset ? state.dataset.segmentCount.toLocaleString() : '0';
+  $('stat-heads').textContent = String(m.activeHeads);
+  $('stat-fps').textContent = m.avgFrameMs > 0 ? `${m.fps.toFixed(0)} / ${m.avgFrameMs.toFixed(1)}ms` : '—';
+
+  if (state.lastApiStats) {
+    const kb = (state.lastApiStats.payloadBytes / 1024).toFixed(1);
+    const gpuMb = state.lastGpuStats ? (state.lastGpuStats.gpuBytes / (1024 * 1024)).toFixed(1) : '0.0';
+    $('stat-net').textContent = `API ${state.lastApiStats.fetchMs.toFixed(0)}ms · ${kb} KB · GPU ${gpuMb} MB · ${m.drawCalls} calls`;
+  }
+}
+
+async function selectAirport(code, autoLoad = true) {
+  setLoading(true, `Teleporting to ${code}…`);
+  try {
+    const detail = await fetchAirportDetail(code);
+    state.airport = detail.airport;
+    state.runways = detail.runways || [];
+    const icao = state.airport.icao_code || state.airport.ident;
+    const iata = state.airport.iata_code ? ` / ${state.airport.iata_code}` : '';
+    $('airport-subtitle').textContent = `${icao}${iata}`;
+    $('airport-coords').textContent = `${state.airport.name} · ${state.airport.latitude_deg.toFixed(4)}°, ${state.airport.longitude_deg.toFixed(4)}° · ${state.airport.elevation_ft ?? '—'} ft · ${state.runways.length} rwy`;
+
+    scene.setAirportReference(state.airport, state.runways, state.radiusKm);
+    scene.setCameraPreset('fountain', state.radiusKm);
+    clearSelection();
+
+    if (autoLoad) {
+      await loadRegionalTracks();
+    }
+  } catch (err) {
+    console.error(err);
+    $('airport-coords').textContent = `Error: ${err.message}`;
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function loadRegionalTracks() {
+  if (!state.airport) return;
+  if (state.abortTracks) state.abortTracks.abort();
+  state.abortTracks = new AbortController();
+
+  const { startMs, endMs } = getWindowBoundsMs();
+  const maxPoints = state.windowWidthSec >= 43200 ? 1000000 : 500000;
+  setLoading(true, `Fetching ${state.airport.icao_code || state.airport.ident} (${state.radiusKm} km)…`);
+
+  try {
+    const ds = await fetchRegionalTracksBin(
+      {
+        lat: state.airport.latitude_deg,
+        lon: state.airport.longitude_deg,
+        radiusKm: state.radiusKm,
+        startMs,
+        endMs,
+        minAltFt: state.minAltFt,
+        maxAltFt: state.maxAltFt,
+        maxPoints,
+      },
+      state.abortTracks.signal
+    );
+
+    state.dataset = ds;
+    state.lastApiStats = {
+      fetchMs: ds.fetchMs,
+      parseMs: ds.parseMs,
+      payloadBytes: ds.payloadBytes,
+      limitHit: ds.limitHit,
+    };
+
+    // Place playhead at the end of the loaded window so the fountain is immediately rich on load
+    const spanSec = Math.max(1, (endMs - startMs) / 1000);
+    state.playheadSec = spanSec;
+    state.lastGpuStats = scene.setRegionalDataset(ds);
+    scene.setTemporalParams({
+      playheadSec: state.playheadSec,
+      exposureSec: state.exposureSec,
+      gamma: state.gamma,
+      staticMode: state.staticMode,
+      intensity: state.intensity,
+      colorMode: state.colorMode,
+    });
+    updateClockAndScrubber();
+    updateStatsPanel();
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      console.error(err);
+      $('stat-net').textContent = `Error: ${err.message}`;
+    }
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function handleSelectSegment(segIdx, segMeta) {
+  if (!segMeta) return;
+  if (state.abortSegment) state.abortSegment.abort();
+  state.abortSegment = new AbortController();
+
+  scene.setSelectedSegmentIndex(segIdx);
+  const panel = $('inspector-panel');
+  const body = $('inspector-body');
+  panel.hidden = false;
+  body.textContent = `Loading full route for ${segMeta.callsign || segMeta.icao}…`;
+
+  try {
+    const { data, latencyMs } = await fetchSegmentDetail(segMeta.id, state.abortSegment.signal);
+    state.selectedSegment = data;
+    scene.setSelectedFullRoute(data.segment);
+
+    let maxDist = 0;
+    if (state.airport && data.segment.points) {
+      for (const p of data.segment.points) {
+        const d = haversineKm(
+          state.airport.latitude_deg,
+          state.airport.longitude_deg,
+          p.latitude_e6 * 1e-6,
+          p.longitude_e6 * 1e-6
+        );
+        if (d > maxDist) maxDist = d;
+      }
+    }
+
+    const ac = data.aircraft || {};
+    const cs = (data.segment.callsigns && data.segment.callsigns.length > 0)
+      ? data.segment.callsigns.join(', ')
+      : '—';
+    const partial = [];
+    if (data.coverage_disclosure?.touches_dataset_start) partial.push('start boundary');
+    if (data.coverage_disclosure?.touches_dataset_end) partial.push('end boundary');
+    const coverageNote = partial.length > 0 ? `Partial (touches ${partial.join(' & ')})` : 'Complete within imported day';
+
+    body.textContent = [
+      `Callsign: ${cs}`,
+      `ICAO:     ${data.segment.aircraft_id.toUpperCase()}  Type: ${ac.aircraft_type || '—'}`,
+      `Reg:      ${ac.registration || '—'}`,
+      `Points:   ${segMeta.count} regional → ${data.segment.point_count} full`,
+      `Extent:   ${maxDist.toFixed(1)} km from anchor`,
+      `Start:    ${formatUtcTimestamp(data.segment.start_ms)}`,
+      `End:      ${formatUtcTimestamp(data.segment.end_ms)}`,
+      `Coverage: ${coverageNote}`,
+      `Query:    ${latencyMs.toFixed(0)} ms`,
+    ].join('\n');
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      body.textContent = `Failed to load segment: ${err.message}`;
+    }
+  }
+}
+
+function clearSelection() {
+  state.selectedSegment = null;
+  if (scene) {
+    scene.setSelectedSegmentIndex(-1);
+    scene.clearSelectedRoute();
+  }
+  $('inspector-panel').hidden = true;
+}
+
+function bindUiEvents() {
+  // Collapse panel toggle + H hotkey
+  const togglePanel = () => {
+    const panel = $('control-panel');
+    const collapsed = panel.classList.toggle('is-collapsed');
+    $('btn-toggle-panel').textContent = collapsed ? 'Show' : 'Hide';
+  };
+  $('btn-toggle-panel').addEventListener('click', togglePanel);
+
+  // Airport quick presets
+  document.querySelectorAll('[data-preset-airport]').forEach((btn) => {
+    btn.addEventListener('click', () => selectAirport(btn.dataset.presetAirport));
+  });
+
+  // Debounced airport search
+  let searchTimer = null;
+  const searchInput = $('airport-search');
+  const dropdown = $('airport-results');
+
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = searchInput.value.trim();
+    if (q.length < 2) {
+      dropdown.hidden = true;
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      if (state.abortSearch) state.abortSearch.abort();
+      state.abortSearch = new AbortController();
+      try {
+        const res = await searchAirports(q, 10, state.abortSearch.signal);
+        dropdown.innerHTML = '';
+        if (!res.airports || res.airports.length === 0) {
+          dropdown.hidden = true;
+          return;
+        }
+        for (const a of res.airports) {
+          if (a.latitude_deg == null || a.longitude_deg == null) continue;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'fs-dropdown__item';
+          const code = a.icao_code || a.ident;
+          const iata = a.iata_code ? ` / ${a.iata_code}` : '';
+          btn.innerHTML = `<span class="fs-dropdown__code fs-mono">${code}${iata}</span><span>${a.name} (${a.iso_country || '—'})</span>`;
+          btn.addEventListener('click', () => {
+            dropdown.hidden = true;
+            searchInput.value = '';
+            selectAirport(code);
+          });
+          dropdown.appendChild(btn);
+        }
+        dropdown.hidden = dropdown.children.length === 0;
+      } catch (err) {
+        if (err.name !== 'AbortError') console.error(err);
+      }
+    }, 180);
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!searchInput.contains(e.target) && !dropdown.contains(e.target)) {
+      dropdown.hidden = true;
+    }
+  });
+
+  // Date, radius, window width, window start
+  $('date-select').addEventListener('change', (e) => {
+    state.dayUtc = e.target.value;
+    loadRegionalTracks();
+  });
+
+  $('radius-select').addEventListener('change', (e) => {
+    state.radiusKm = Number(e.target.value);
+    if (state.airport) {
+      scene.setAirportReference(state.airport, state.runways, state.radiusKm);
+      scene.setCameraPreset('fountain', state.radiusKm);
+    }
+    loadRegionalTracks();
+  });
+
+  $('window-width-select').addEventListener('change', (e) => {
+    state.windowWidthSec = Number(e.target.value);
+    loadRegionalTracks();
+  });
+
+  const startSlider = $('window-start-slider');
+  startSlider.addEventListener('input', (e) => {
+    state.windowStartHour = Number(e.target.value);
+    $('window-start-val').textContent = `${String(state.windowStartHour).padStart(2, '0')}:00`;
+  });
+  startSlider.addEventListener('change', () => loadRegionalTracks());
+
+  // Altitude filters
+  $('btn-apply-filter').addEventListener('click', () => {
+    const minV = $('min-alt-input').value.trim();
+    const maxV = $('max-alt-input').value.trim();
+    state.minAltFt = minV === '' ? null : Number(minV);
+    state.maxAltFt = maxV === '' ? null : Number(maxV);
+    loadRegionalTracks();
+  });
+
+  // Shader controls (0-latency local GPU uniforms)
+  $('mode-select').addEventListener('change', (e) => {
+    state.staticMode = e.target.value === 'static';
+    scene.setTemporalParams({ staticMode: state.staticMode });
+    updateClockAndScrubber();
+  });
+
+  $('color-select').addEventListener('change', (e) => {
+    state.colorMode = Number(e.target.value);
+    scene.setTemporalParams({ colorMode: state.colorMode });
+  });
+
+  $('intensity-slider').addEventListener('input', (e) => {
+    state.intensity = Number(e.target.value);
+    $('intensity-val').textContent = `${state.intensity.toFixed(2)}×`;
+    scene.setTemporalParams({ intensity: state.intensity });
+  });
+
+  $('gamma-slider').addEventListener('input', (e) => {
+    state.gamma = Number(e.target.value);
+    $('gamma-val').textContent = state.gamma.toFixed(1);
+    scene.setTemporalParams({ gamma: state.gamma });
+  });
+
+  $('vscale-slider').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    $('vscale-val').textContent = `${v.toFixed(2)}×`;
+    scene.setVerticalScale(v);
+  });
+
+  $('scale-slider').addEventListener('input', (e) => {
+    const s = Number(e.target.value);
+    $('scale-val').textContent = `${s.toFixed(2)}×`;
+    scene.setSpatialScale(s);
+  });
+
+  // Camera presets
+  document.querySelectorAll('[data-cam]').forEach((btn) => {
+    btn.addEventListener('click', () => scene.setCameraPreset(btn.dataset.cam, state.radiusKm));
+  });
+
+  // Playback, speed, playhead scrubber, and independent exposure slider
+  $('btn-play').addEventListener('click', () => {
+    state.playing = !state.playing;
+    $('btn-play').textContent = state.playing ? 'Pause' : 'Play';
+  });
+
+  $('speed-select').addEventListener('change', (e) => {
+    state.playbackSpeed = Number(e.target.value);
+  });
+
+  $('playhead-slider').addEventListener('input', (e) => {
+    state.playheadSec = Number(e.target.value);
+    scene.setTemporalParams({ playheadSec: state.playheadSec });
+    updateClockAndScrubber();
+  });
+
+  $('exposure-slider').addEventListener('input', (e) => {
+    state.exposureSec = Number(e.target.value) * 60;
+    $('exposure-val').textContent = formatExposure(state.exposureSec);
+    scene.setTemporalParams({ exposureSec: state.exposureSec });
+  });
+
+  // Inspector actions
+  $('btn-clear-selection').addEventListener('click', clearSelection);
+  $('btn-zoom-route').addEventListener('click', () => {
+    scene.setCameraPreset('route', state.radiusKm);
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      state.playing = !state.playing;
+      $('btn-play').textContent = state.playing ? 'Pause' : 'Play';
+    } else if (e.code === 'KeyH') {
+      togglePanel();
+    } else if (e.code === 'Escape') {
+      clearSelection();
+    }
+  });
+}
+
+async function boot() {
+  const sceneEl = $('fs-scene');
+  const worldEl = $('world');
+  const rigEl = $('rig');
+  const camEl = $('cam');
+
+  const initScene = async () => {
+    scene = new FlightShadowScene(sceneEl, worldEl, rigEl, camEl, handleSelectSegment);
+
+    // Register A-Frame tick component (VRiemann pattern)
+    let statsAccum = 0;
+    window.AFRAME.registerComponent('fs-tick', {
+      tick: function (_time, dtMs) {
+        if (!scene) return;
+        scene.tick(dtMs);
+
+        if (state.playing && !state.staticMode && state.dataset) {
+          const { startMs, endMs } = getWindowBoundsMs();
+          const spanSec = Math.max(1, (endMs - startMs) / 1000);
+          state.playheadSec += (dtMs * 0.001) * state.playbackSpeed;
+          if (state.playheadSec > spanSec) {
+            state.playheadSec = 0;
+          }
+          scene.setTemporalParams({ playheadSec: state.playheadSec });
+          updateClockAndScrubber();
+        }
+
+        statsAccum += dtMs;
+        if (statsAccum >= 250) {
+          statsAccum = 0;
+          updateStatsPanel();
+        }
+      },
+    });
+    worldEl.setAttribute('fs-tick', '');
+
+    bindUiEvents();
+
+    // Expose programmatic hook for reproducible headless benchmarking & screenshots
+    window.__FS_APP__ = {
+      state,
+      scene,
+      selectAirport,
+      loadRegionalTracks,
+      handleSelectSegment,
+      clearSelection,
+      setConfig: async (cfg) => {
+        if (cfg.radiusKm != null) {
+          state.radiusKm = cfg.radiusKm;
+          $('radius-select').value = String(cfg.radiusKm);
+        }
+        if (cfg.windowStartHour != null) {
+          state.windowStartHour = cfg.windowStartHour;
+          $('window-start-slider').value = String(cfg.windowStartHour);
+          $('window-start-val').textContent = `${String(cfg.windowStartHour).padStart(2, '0')}:00`;
+        }
+        if (cfg.windowWidthSec != null) {
+          state.windowWidthSec = cfg.windowWidthSec;
+          $('window-width-select').value = String(cfg.windowWidthSec);
+        }
+        if (cfg.airport) {
+          await selectAirport(cfg.airport, true);
+        } else if (cfg.reload) {
+          await loadRegionalTracks();
+        }
+        if (cfg.playing != null) {
+          state.playing = cfg.playing;
+          $('btn-play').textContent = state.playing ? 'Pause' : 'Play';
+        }
+        if (cfg.staticMode != null) {
+          state.staticMode = cfg.staticMode;
+          $('mode-select').value = state.staticMode ? 'static' : 'replay';
+        }
+        if (cfg.exposureSec != null) {
+          state.exposureSec = cfg.exposureSec;
+          $('exposure-slider').value = String(Math.round(cfg.exposureSec / 60));
+          $('exposure-val').textContent = formatExposure(cfg.exposureSec);
+        }
+        if (cfg.playheadSec != null) {
+          state.playheadSec = cfg.playheadSec;
+        }
+        if (cfg.colorMode != null) {
+          state.colorMode = cfg.colorMode;
+          $('color-select').value = String(cfg.colorMode);
+        }
+        if (cfg.intensity != null) {
+          state.intensity = cfg.intensity;
+          $('intensity-slider').value = String(cfg.intensity);
+          $('intensity-val').textContent = `${cfg.intensity.toFixed(2)}×`;
+        }
+        if (cfg.verticalScale != null) {
+          scene.setVerticalScale(cfg.verticalScale);
+          $('vscale-slider').value = String(cfg.verticalScale);
+          $('vscale-val').textContent = `${cfg.verticalScale.toFixed(2)}×`;
+        }
+        scene.setTemporalParams({
+          playheadSec: state.playheadSec,
+          exposureSec: state.exposureSec,
+          gamma: state.gamma,
+          staticMode: state.staticMode,
+          intensity: state.intensity,
+          colorMode: state.colorMode,
+        });
+        if (cfg.cameraPreset) {
+          scene.setCameraPreset(cfg.cameraPreset, state.radiusKm);
+        }
+        updateClockAndScrubber();
+        updateStatsPanel();
+      },
+      getMetrics: () => ({
+        api: state.lastApiStats,
+        gpu: state.lastGpuStats,
+        render: scene.getRenderMetrics(),
+        pointCount: state.dataset ? state.dataset.pointCount : 0,
+        segmentCount: state.dataset ? state.dataset.segmentCount : 0,
+      }),
+    };
+
+    // 1. Load imported UTC date availability
+    try {
+      const avail = await fetchAvailability();
+      state.availability = avail.days || [];
+      const sel = $('date-select');
+      sel.innerHTML = '';
+      // Filter to full/significant days first, keep all available dates selectable
+      for (const d of state.availability) {
+        const opt = document.createElement('option');
+        opt.value = d.day_utc;
+        opt.textContent = `${d.day_utc} (${(d.point_count / 1e6).toFixed(1)}M)`;
+        sel.appendChild(opt);
+      }
+      if (state.availability.length > 0) {
+        state.dayUtc = state.availability[0].day_utc;
+        sel.value = state.dayUtc;
+      }
+    } catch (err) {
+      console.error('Availability error:', err);
+    }
+
+    // 2. Default teleport to Krakow Airport (EPKK) per docs/vision.md success criterion
+    await selectAirport('EPKK', true);
+  };
+
+  if (sceneEl.hasLoaded) {
+    initScene();
+  } else {
+    sceneEl.addEventListener('loaded', initScene, { once: true });
+  }
+}
+
+boot();
