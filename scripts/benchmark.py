@@ -383,7 +383,7 @@ def git_commit_info() -> tuple[str, bool]:
             text=True,
         ).strip()
         dirty_out = subprocess.check_output(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--", ".", ":!reports/benchmarks"],
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
