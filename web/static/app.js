@@ -899,11 +899,23 @@ function bindUiEvents() {
     scene.setTrailWidth(state.trailWidthKm);
   });
 
-  $('context-toggle').addEventListener('change', (e) => {
-    state.contextVisible = e.target.checked;
-    scene.setContextVisible(state.contextVisible);
-    if (vrPanels) vrPanels.markDirty();
-  });
+  if ($('geo-mode-select')) {
+    $('geo-mode-select').value = scene.geoLayer.mode;
+    $('geo-mode-select').addEventListener('change', (e) => {
+      scene.setGeoMode(e.target.value);
+      state.contextVisible = e.target.value !== 'off';
+      if (vrPanels) vrPanels.markDirty();
+    });
+  }
+  if ($('geo-bright-slider')) {
+    $('geo-bright-slider').value = String(scene.geoLayer.brightness);
+    if ($('geo-bright-val')) $('geo-bright-val').textContent = `${scene.geoLayer.brightness.toFixed(2)}×`;
+    $('geo-bright-slider').addEventListener('input', (e) => {
+      const v = scene.setGeoBrightness(Number(e.target.value));
+      if ($('geo-bright-val')) $('geo-bright-val').textContent = `${v.toFixed(2)}×`;
+      if (vrPanels) vrPanels.markPanelDirty('settings');
+    });
+  }
 
   const syncLabelCheckboxes = () => {
     if (!scene) return;
@@ -1183,9 +1195,30 @@ async function boot() {
       setUnitProfile,
       getContextVisible: () => scene.contextVisible,
       toggleContextVisible: () => {
-        state.contextVisible = !state.contextVisible;
-        $('context-toggle').checked = state.contextVisible;
-        scene.setContextVisible(state.contextVisible);
+        const next = scene.geoLayer.mode === 'off' ? 'auto' : 'off';
+        scene.setGeoMode(next);
+        state.contextVisible = next !== 'off';
+        if ($('geo-mode-select')) $('geo-mode-select').value = next;
+      },
+      getGeoMode: () => scene.geoLayer.mode,
+      setGeoMode: (m) => {
+        scene.setGeoMode(m);
+        state.contextVisible = m !== 'off';
+        if ($('geo-mode-select')) $('geo-mode-select').value = m;
+      },
+      cycleGeoMode: () => {
+        const next = scene.geoLayer.cycleMode();
+        state.contextVisible = next !== 'off';
+        if ($('geo-mode-select')) $('geo-mode-select').value = next;
+        scene.contextVisible = state.contextVisible;
+        scene.contextGroup.visible = !scene.diagnosticMode && state.contextVisible;
+        scene._applyLabelVisibility();
+      },
+      getGeoBrightness: () => scene.geoLayer.brightness,
+      stepGeoBrightness: (delta) => {
+        const next = scene.setGeoBrightness(scene.geoLayer.brightness + delta);
+        if ($('geo-bright-slider')) $('geo-bright-slider').value = String(next);
+        if ($('geo-bright-val')) $('geo-bright-val').textContent = `${next.toFixed(2)}×`;
       },
       getLabelsVisible: () => scene.labelSettings.global,
       getLabelSettings: () => scene.labelSettings,
@@ -1383,10 +1416,14 @@ async function boot() {
         if (cfg.unitProfile != null) {
           setUnitProfile(cfg.unitProfile);
         }
-        if (cfg.contextVisible != null) {
+        if (cfg.geoMode != null) {
+          scene.setGeoMode(cfg.geoMode);
+          state.contextVisible = cfg.geoMode !== 'off';
+          if ($('geo-mode-select')) $('geo-mode-select').value = cfg.geoMode;
+        } else if (cfg.contextVisible != null) {
           state.contextVisible = cfg.contextVisible;
-          $('context-toggle').checked = cfg.contextVisible;
-          scene.setContextVisible(cfg.contextVisible);
+          scene.setGeoMode(cfg.contextVisible ? 'auto' : 'off');
+          if ($('geo-mode-select')) $('geo-mode-select').value = cfg.contextVisible ? 'auto' : 'off';
         }
         if (cfg.airport) {
           await selectAirport(cfg.airport, true);

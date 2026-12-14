@@ -5,6 +5,7 @@
 // and world-space selected-flight callout sprite.
 
 import { FEET_TO_METERS, LocalEnuFrame } from './geo.js';
+import { GeoLayerManager } from './geo-layer.js';
 import {
   buildParallelTransportFrames,
   computeStabilizedHeading,
@@ -191,6 +192,8 @@ export class FlightShadowScene {
     this.contextGroup = new this.THREE.Group();
     this.contextGroup.name = 'geographic-context';
     this.refGroup.add(this.contextGroup);
+
+    this.geoLayer = new GeoLayerManager(this.THREE, this.refGroup);
 
     this.runwayGroup = new this.THREE.Group();
     this.runwayGroup.name = 'airport-runways';
@@ -483,8 +486,20 @@ export class FlightShadowScene {
     this.diagnosticMode = !!enabled;
     this.diagnosticGroup.visible = this.diagnosticMode;
     this.tracksGroup.visible = !this.diagnosticMode;
-    this.contextGroup.visible = !this.diagnosticMode && this.contextVisible;
+    this.contextGroup.visible = !this.diagnosticMode && this.geoLayer.mode !== 'off' && this.contextVisible;
+    this.geoLayer.root.visible = !this.diagnosticMode && this.geoLayer.mode !== 'off' && this.geoLayer.mode !== 'grid';
     this.nearbyGroup.visible = !this.diagnosticMode;
+  }
+
+  setGeoMode(mode) {
+    this.geoLayer.setMode(mode);
+    this.contextVisible = mode !== 'off';
+    this.contextGroup.visible = !this.diagnosticMode && this.contextVisible;
+    this._applyLabelVisibility();
+  }
+
+  setGeoBrightness(val) {
+    return this.geoLayer.setBrightness(val);
   }
 
   _loadLabelSettings() {
@@ -895,7 +910,8 @@ export class FlightShadowScene {
     this.contextGroup.add(apLabel);
     this.contextLabels.push(apLabel);
 
-    this.contextGroup.visible = !this.diagnosticMode && this.contextVisible;
+    this.contextGroup.visible = !this.diagnosticMode && this.geoLayer.mode !== 'off' && this.contextVisible;
+    this.geoLayer.setAnchor(airport, radiusKm);
 
     // 4. Airport origin beacon + Runways (always visible, strictly from OurAirports coordinates)
     const originGeom = new THREE.BufferGeometry();
@@ -2413,9 +2429,17 @@ export class FlightShadowScene {
       if (frameMs > 16.7) this.longFrameCount++;
     }
 
-    // Orient & scale observer-facing billboards (airports, runways, North, selection callout)
+    // Orient & scale observer-facing billboards & update adaptive geographic LOD (throttled)
     if (!this.diagnosticMode) {
       this._updateLabelBillboards();
+      this._labelFrameCounter = (this._labelFrameCounter + 1) % 15;
+      if (this._labelFrameCounter === 0 && this.geoLayer) {
+        const inVr = this.sceneEl.is('vr-mode') || this.worldObj.scale.x < 0.9;
+        const effDistKm = inVr
+          ? Math.max(2, 2.2 / Math.max(1e-4, this.worldObj.scale.x))
+          : this.orbitDist;
+        this.geoLayer.updateLodForDistance(effDistKm);
+      }
     }
 
     // Advance shader animation clock (for Flowing Streams pulses & comet shimmer)
@@ -2709,6 +2733,7 @@ export class FlightShadowScene {
       adaptiveTransitions: this.adaptiveTransitions.length,
       geometryRebuildCount: this.geometryRebuildCount,
       diagnosticMode: this.diagnosticMode,
+      geo: this.geoLayer ? this.geoLayer.getMetrics() : null,
       pipeline: { ...this.lastPipelineStats },
       trailWidthKm: this.trailWidthKm,
       contextVisible: this.contextVisible,

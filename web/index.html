@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/icon-192.png?v=1">
   <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
   <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
-  <link rel="stylesheet" href="/static/styles.css?v=3.4">
+  <link rel="stylesheet" href="/static/styles.css?v=3.5">
   <script src="/vendor/aframe.min.js"></script>
   <script type="module" src="/vendor/the-mechanics/the-mechanics.js"></script>
 </head>
@@ -181,10 +181,21 @@
                 <option value="all">All</option>
               </select>
             </div>
-            <div class="fs-label-row" style="align-self:end; padding-bottom:4px;">
-              <label class="fs-label" for="context-toggle">Ground WGS84</label>
-              <input id="context-toggle" type="checkbox" checked>
+            <div>
+              <label class="fs-label" for="geo-mode-select">Map Context</label>
+              <select id="geo-mode-select" class="tm-select fs-select">
+                <option value="off">Off</option>
+                <option value="grid">Grid Only</option>
+                <option value="geographic">Geographic</option>
+                <option value="detailed">Detailed</option>
+                <option value="auto" selected>Auto LOD</option>
+              </select>
             </div>
+          </div>
+
+          <div class="fs-slider-row">
+            <label class="fs-label" for="geo-bright-slider">Map Brightness <span class="fs-mono" id="geo-bright-val">0.85×</span></label>
+            <input id="geo-bright-slider" class="fs-range" type="range" min="0.2" max="2.0" step="0.05" value="0.85">
           </div>
 
           <div class="fs-label-row">
@@ -354,6 +365,6 @@
     <div id="loading-pill" class="fs-loading fs-mono" hidden>Loading trajectories…</div>
   </div>
 
-  <script type="module" src="/static/app.js?v=3.4"></script>
+  <script type="module" src="/static/app.js?v=3.5"></script>
 </body>
 </html>

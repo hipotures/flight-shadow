@@ -719,7 +719,9 @@ export class VrPanelRig {
 
       // Row 5: Trajectory Style + Ground + Nearby Airports + Labels
       const styleCur = this.actions.getTrailStyle();
-      const ctxVis = this.actions.getContextVisible();
+      const geoMode = this.actions.getGeoMode();
+      const geoLblMap = { off: 'Map: Off', grid: 'Map: Grid', geographic: 'Map: Geo', detailed: 'Map: Detail', auto: 'Map: Auto' };
+      const geoLbl = geoLblMap[geoMode] || 'Map: Auto';
       const nearbyMode = this.actions.getNearbyMode();
       const nearbyLbl = nearbyMode === 'off' ? 'Airports: Off' : nearbyMode === 'all' ? 'Airports: All' : 'Airports: Maj';
       const labelsOn = this.actions.getLabelsVisible();
@@ -748,8 +750,8 @@ export class VrPanelRig {
         fontSize: 18,
         hoverWidget: hov,
       });
-      p.button(c, 524, 436, 146, 46, ctxVis ? 'Ground ON' : 'Ground OFF', () => this.actions.toggleContextVisible(), {
-        active: ctxVis,
+      p.button(c, 524, 436, 146, 46, geoLbl, () => this.actions.cycleGeoMode(), {
+        active: geoMode !== 'off',
         fontSize: 17,
         hoverWidget: hov,
       });
@@ -1209,18 +1211,47 @@ export class VrPanelRig {
         hoverWidget: hov,
       });
 
-      // Section 4: Concise Parameter Glossary
-      drawText(c, 'CONTROL GLOSSARY', 28, 612, { size: 18, weight: 700, color: '#38bdf8' });
-      const glossary = [
-        'Width    : Ribbon / Stream / Tube trail thickness (lines stay 1 px)',
-        'Glow     : Additive luminance multiplier for trails & pulses',
-        'Quality  : Auto adapts stride/style for 72 Hz; High preserves full detail',
-        'Scale    : Geographic diorama zoom (panels remain fixed size)',
-        'Exposure : Historical trail fade lifetime, independent of playback speed',
+      // Section 4: Geographic Context Brightness & Control Glossary
+      const geoBr = this.actions.getGeoBrightness();
+      const geoM = this.actions.getGeoMode();
+      drawText(c, `GEOGRAPHIC MAP CONTEXT (${geoM.toUpperCase()}) & BRIGHTNESS`, 28, 608, { size: 17, weight: 700, color: '#38bdf8' });
+      const gModes = [
+        ['off', 'Off'],
+        ['grid', 'Grid'],
+        ['geographic', 'Geo'],
+        ['detailed', 'Detail'],
+        ['auto', 'Auto LOD'],
       ];
-      let gy = 648;
+      let gmx = 28;
+      for (const [id, lbl] of gModes) {
+        p.button(c, gmx, 622, 114, 46, lbl, () => this.actions.setGeoMode(id), {
+          active: geoM === id,
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        gmx += 120;
+      }
+      p.stepper(
+        c,
+        636,
+        622,
+        236,
+        46,
+        'MAP BRIGHT',
+        `${geoBr.toFixed(2)}×`,
+        () => this.actions.stepGeoBrightness(-0.1),
+        () => this.actions.stepGeoBrightness(0.1),
+        { id: 'set:geobright', btnW: 40, atMin: geoBr <= 0.21, atMax: geoBr >= 1.99, hoverWidget: hov }
+      );
+
+      const glossary = [
+        'Width / Glow : Trail thickness & luminance (independent of Map Brightness)',
+        'Scale        : Geographic diorama zoom (panels & labels stay readable)',
+        'Auto LOD     : Adapts Regional -> Local -> Airport (taxiways/terminals)',
+      ];
+      let gy = 710;
       for (const ln of glossary) {
-        drawText(c, ln, 28, gy, { size: 17, font: MONO, color: '#cbd5e1' });
+        drawText(c, ln, 28, gy, { size: 16, font: MONO, color: '#cbd5e1' });
         gy += 32;
       }
 
