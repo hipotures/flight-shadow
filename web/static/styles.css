@@ -388,3 +388,32 @@ a-scene {
   color: #fde68a !important;
   background: rgba(251, 191, 36, 0.18) !important;
 }
+
+/* M5 Live Sky & Simulated Daylight Passthrough */
+.fs-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.fs-live-safety {
+  margin-top: 6px;
+  padding: 6px 8px;
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.32);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.fs-body.fs-sim-passthrough {
+  background: linear-gradient(
+    180deg,
+    #1e56a0 0%,
+    #4b89c8 38%,
+    #9ec5e6 68%,
+    #c7d4d9 78%,
+    #3d4e3e 82%,
+    #1e2721 100%
+  ) !important;
+}

@@ -4,6 +4,7 @@ pub mod airports;
 pub mod flow;
 pub mod geo;
 pub mod geo_layers;
+pub mod live;
 pub mod readsb;
 pub mod segmentation;
 

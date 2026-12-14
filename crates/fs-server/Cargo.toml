@@ -11,7 +11,9 @@ chrono.workspace = true
 clap.workspace = true
 fs-clickhouse = { path = "../fs-clickhouse" }
 fs-core = { path = "../fs-core" }
+futures-core.workspace = true
 laravel.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

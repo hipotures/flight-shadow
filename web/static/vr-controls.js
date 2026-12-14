@@ -526,8 +526,22 @@ export class VrControllerManager {
       return;
     }
 
-    // 3. Single trigger in open space -> nearby airport pick/teleport, trajectory pick/toggle, or empty-space deselect
+    // 3. Single trigger in open space -> Live Sky sightline/aircraft pick, nearby airport pick/teleport, trajectory pick/toggle, or empty-space deselect
     if (ray) {
+      if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+        if (this.actions.isLiveCalibrationArmed && this.actions.isLiveCalibrationArmed()) {
+          this.actions.captureLiveSightline([ray.dir.x, ray.dir.y, ray.dir.z]);
+          this._pulseHaptic(hand, 0.45, 50);
+          this.panelRig.markDirty();
+          return;
+        }
+        const liveHit = this.actions.pickLiveAircraftByRay && this.actions.pickLiveAircraftByRay(ray.origin, ray.dir);
+        if (liveHit) {
+          this._pulseHaptic(hand, 0.30, 30);
+          this.panelRig.markDirty();
+          return;
+        }
+      }
       const pickedAp = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
       if (pickedAp) {
         const curSel = this.actions.getSelectedAirport();

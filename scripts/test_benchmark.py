@@ -44,8 +44,12 @@ class BenchmarkSuiteTests(unittest.TestCase):
 
         fam_rb, _ = bm.build_workload("concurrent-rebuild", "2026-12-12", ["EPKK"], days, segs, seed=7)
         fam_imp, _ = bm.build_workload("concurrent-import", "2026-12-12", ["EPKK"], days, segs, seed=7)
+        fam_live, ops_live = bm.build_workload("live-sky", "2026-12-12", ["EPKK"], days, segs, seed=7)
         self.assertEqual(fam_rb, "concurrent-rebuild")
         self.assertEqual(fam_imp, "concurrent-import")
+        self.assertEqual(fam_live, "live-sky")
+        self.assertTrue(any(o.endpoint == "/api/v1/live/snapshot" for o in ops_live))
+        self.assertTrue(any(o.scenario == "live_historical_coexistence" for o in ops_live))
 
     def test_binary_metadata_extractors(self):
         # FSB1

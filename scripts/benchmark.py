@@ -650,11 +650,27 @@ def build_workload(
     `'concurrent-rebuild'`, or `'concurrent-import'`.
     """
     rng = random.Random(seed)
-    if profile in ("scaling", "scaling-7d", "scaling-14d", "scaling-30d", "concurrent-rebuild", "concurrent-import"):
+    if profile in ("scaling", "scaling-7d", "scaling-14d", "scaling-30d", "concurrent-rebuild", "concurrent-import", "live-sky"):
         family = profile
     else:
         family = "fixed"
     ops: list[WorkloadOp] = []
+
+    if profile == "live-sky":
+        ops.extend([
+            WorkloadOp("live_sky_status", "live_status", "/api/v1/live/status", "/api/v1/live/status"),
+            WorkloadOp("live_sky_profiles", "observer_profiles_list", "/api/v1/observer-profiles", "/api/v1/observer-profiles"),
+            WorkloadOp("live_sky_profiles", "observer_profiles_export", "/api/v1/observer-profiles/export", "/api/v1/observer-profiles/export"),
+            WorkloadOp("live_sky_snapshot", "live_snapshot_epkk_100km", "/api/v1/live/snapshot", "/api/v1/live/snapshot?lat=50.077702&lon=19.7848&alt_m=249&radius_km=100", airport="EPKK", radius_km=100),
+            WorkloadOp("live_sky_snapshot", "live_snapshot_epkk_notrails", "/api/v1/live/snapshot", "/api/v1/live/snapshot?lat=50.077702&lon=19.7848&alt_m=249&radius_km=100&include_trails=false", airport="EPKK", radius_km=100),
+            WorkloadOp("live_sky_snapshot", "live_snapshot_egll_100km", "/api/v1/live/snapshot", "/api/v1/live/snapshot?lat=51.4648&lon=-0.4228&alt_m=27&radius_km=100", airport="EGLL", radius_km=100),
+            WorkloadOp("live_sky_snapshot", "live_snapshot_kjfk_100km", "/api/v1/live/snapshot", "/api/v1/live/snapshot?lat=40.6437&lon=-73.7820&alt_m=16&radius_km=100", airport="KJFK", radius_km=100),
+            # Include representative historical queries to verify Live Sky does NOT degrade ClickHouse
+            WorkloadOp("live_historical_coexistence", "hist_availability", "/api/v1/availability", "/api/v1/availability"),
+            WorkloadOp("live_historical_coexistence", "hist_tracks_epkk_50km_1h", "/api/v1/tracks/regional.bin", f"/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start={fixed_date}T12:00:00Z&end={fixed_date}T13:00:00Z&max_points=500000", airport="EPKK", radius_km=50, window_label="1h"),
+            WorkloadOp("live_historical_coexistence", "hist_flow_kjfk_500km_24h", "/api/v1/flow.bin", f"/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start={fixed_date}T00:00:00Z&end={(dt.date.fromisoformat(fixed_date) + dt.timedelta(days=1)).isoformat()}T00:00:00Z&h3_res=4&cache=0", airport="KJFK", radius_km=500, window_label="24h", cache_phase="uncached"),
+        ])
+        return family, ops
 
     day_start = f"{fixed_date}T00:00:00Z"
     day_end = (dt.date.fromisoformat(fixed_date) + dt.timedelta(days=1)).isoformat() + "T00:00:00Z"
@@ -1580,6 +1596,7 @@ def build_parser() -> argparse.ArgumentParser:
             "mixed",
             "concurrent-rebuild",
             "concurrent-import",
+            "live-sky",
         ],
         default="quick",
     )

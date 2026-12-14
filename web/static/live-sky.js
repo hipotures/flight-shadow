@@ -1,0 +1,933 @@
+/**
+ * FlightShadow M5 — Live Sky & Georeferenced Mixed Reality Renderer & Controller.
+ *
+ * Strictly separates:
+ *  - Measured live ADS-B observations (anchor dot),
+ *  - Bounded kinematically predicted positions (reticle + uncertainty ring + leader),
+ *  - Stale frozen observations (muted marker, extrapolation stopped at horizon),
+ *  - Optional historical M2–M4 overlays (translucent, explicitly labeled HISTORICAL).
+ *
+ * Uses fixed-radius sky-dome projection (R = 250 m) along true WGS84->ECEF->ENU
+ * unit rays so distant aircraft preserve exact azimuth/elevation without far-plane
+ * clipping or stereo depth discomfort. Never modifies XR camera tracking.
+ */
+
+import { formatAltitude, formatDistance } from './units.js';
+
+export const SKY_DOME_RADIUS_M = 250.0;
+export const KNOTS_TO_MPS = 0.5144444444444445;
+export const FPM_TO_MPS = 0.00508;
+export const DEFAULT_FRESHNESS = Object.freeze({
+  liveMaxS: 5.0,
+  predictMaxS: 15.0,
+  staleMaxS: 60.0,
+});
+
+// ---------------------------------------------------------------------------
+// Pure Mathematical & Capability Helpers (Deterministic, Node-testable)
+// ---------------------------------------------------------------------------
+
+/**
+ * Convert local ENU [east, north, up] (meters) to Three.js right-handed
+ * sky-dome coordinates (+X = East, +Y = Up, -Z = North) at `radiusM`.
+ */
+export function enuToSkyDome(enu, radiusM = SKY_DOME_RADIUS_M) {
+  const [e, n, u] = enu;
+  const len = Math.hypot(e, n, u);
+  if (!Number.isFinite(len) || len < 1e-6) {
+    return [0, radiusM, 0];
+  }
+  const s = radiusM / len;
+  return [e * s, u * s, -n * s];
+}
+
+/**
+ * Convert ENU [e, n, u] to { azimuthDeg, elevationDeg, slantRangeM, horizontalRangeM }.
+ */
+export function enuToAzElRange(enu) {
+  const [e, n, u] = enu;
+  const horiz = Math.hypot(e, n);
+  const slant = Math.hypot(horiz, u);
+  const az = ((Math.atan2(e, n) * 180) / Math.PI + 360) % 360;
+  const el = slant > 1e-6 ? (Math.atan2(u, horiz) * 180) / Math.PI : 0;
+  return {
+    azimuthDeg: az,
+    elevationDeg: el,
+    slantRangeM: slant,
+    horizontalRangeM: horiz,
+  };
+}
+
+/**
+ * Compute True-North yaw offset (degrees in (-180, 180]) given a landmark's true
+ * geodetic azimuth and the user's XR sightline ray direction [rx, ry, rz].
+ */
+export function computeYawOffsetDeg(landmarkTrueAzDeg, xrRayDir) {
+  const [rx, _ry, rz] = xrRayDir;
+  if (Math.hypot(rx, rz) < 1e-5) {
+    throw new Error('Sightline ray must not be purely vertical');
+  }
+  const xrAz = ((Math.atan2(rx, -rz) * 180) / Math.PI + 360) % 360;
+  let delta = ((landmarkTrueAzDeg - xrAz) % 360 + 360) % 360;
+  if (delta > 180) delta -= 360;
+  return delta;
+}
+
+/**
+ * Classify observation freshness state from age in seconds.
+ */
+export function classifyFreshness(ageS, cfg = DEFAULT_FRESHNESS) {
+  const a = Math.max(0, ageS);
+  if (a < cfg.liveMaxS) return 'LIVE';
+  if (a <= cfg.predictMaxS) return 'PREDICTED';
+  if (a <= cfg.staleMaxS) return 'STALE';
+  return 'EXPIRED';
+}
+
+/**
+ * Client-side bounded short-horizon ENU extrapolation between SSE updates.
+ * Strictly stops extrapolating past `cfg.predictMaxS`.
+ */
+export function extrapolateEnu(ac, nowMs, cfg = DEFAULT_FRESHNESS) {
+  const rawAgeS = Math.max(0, (nowMs - ac.source_observed_ms) / 1000);
+  const freshness = classifyFreshness(rawAgeS, cfg);
+  const base = ac.measured_enu_m || [0, 0, 0];
+  if (
+    ac.on_ground ||
+    ac.ground_speed_kt == null ||
+    ac.track_deg == null ||
+    !Number.isFinite(ac.ground_speed_kt) ||
+    !Number.isFinite(ac.track_deg) ||
+    freshness === 'EXPIRED'
+  ) {
+    return { enu: base.slice(), freshness, ageS: rawAgeS, predAgeS: 0, isPredicted: false };
+  }
+  const dt = Math.min(rawAgeS, cfg.predictMaxS);
+  if (dt <= 0.05) {
+    return { enu: base.slice(), freshness, ageS: rawAgeS, predAgeS: 0, isPredicted: false };
+  }
+  const spd = ac.ground_speed_kt * KNOTS_TO_MPS;
+  const rad = (ac.track_deg * Math.PI) / 180;
+  const ve = spd * Math.sin(rad);
+  const vn = spd * Math.cos(rad);
+  const vu =
+    ac.alt_m != null && ac.vertical_rate_fpm != null && Math.abs(ac.vertical_rate_fpm) <= 12000
+      ? ac.vertical_rate_fpm * FPM_TO_MPS
+      : 0;
+  return {
+    enu: [base[0] + ve * dt, base[1] + vn * dt, base[2] + vu * dt],
+    freshness,
+    ageS: rawAgeS,
+    predAgeS: dt,
+    isPredicted: true,
+  };
+}
+
+/**
+ * Detect actual runtime WebXR capabilities (`immersive-vr` and `immersive-ar`).
+ */
+export async function detectWebXrCapabilities(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  const out = { webxr: false, immersiveVr: false, immersiveAr: false };
+  if (!nav || !nav.xr || typeof nav.xr.isSessionSupported !== 'function') {
+    return out;
+  }
+  out.webxr = true;
+  try {
+    out.immersiveVr = Boolean(await nav.xr.isSessionSupported('immersive-vr'));
+  } catch {
+    out.immersiveVr = false;
+  }
+  try {
+    out.immersiveAr = Boolean(await nav.xr.isSessionSupported('immersive-ar'));
+  } catch {
+    out.immersiveAr = false;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Live Sky 3D / VR / Mixed Reality Layer
+// ---------------------------------------------------------------------------
+
+const MAX_LIVE_INSTANCES = 512;
+const MAX_TRAIL_VERTICES = 24000;
+
+export class LiveSkyLayer {
+  /**
+   * @param {THREE.Scene} threeScene
+   * @param {{ onSelectAircraft?: (ac: any) => void, onStatusChange?: (st: any) => void }} callbacks
+   */
+  constructor(threeScene, callbacks = {}) {
+    this.THREE = window.THREE;
+    this.scene = threeScene;
+    this.callbacks = callbacks;
+
+    this.active = false;
+    this.passthroughMode = false; // true in immersive-ar or simulated passthrough
+    this.simulatedPassthrough = false;
+
+    // Independent geographic alignment root (never coupled to #world scale or VR locomotion)
+    this.root = new this.THREE.Group();
+    this.root.name = 'live-sky-root';
+    this.root.visible = false;
+    this.scene.add(this.root);
+
+    // Calibration state (session-specific, persisted separately from Observer Profiles)
+    this.calibration = {
+      calibrated: false,
+      yawOffsetDeg: 0,
+      fineYawTrimDeg: 0,
+      pitchTrimDeg: 0,
+      landmarkName: null,
+      estimatedAccuracyDeg: null,
+      needsRecalibration: false,
+    };
+
+    // Visual preferences
+    this.prefs = {
+      markerScale: 1.0,
+      showLabels: true,
+      showTrails: true,
+      brightness: 1.0,
+      radiusKm: 100,
+      historicalOverlay: false,
+      historicalOpacity: 0.35,
+    };
+
+    // Active aircraft state map: icao_hex -> { data, blendFromEnu, blendStartMs, trail: [] }
+    this.aircraftMap = new Map();
+    this.orderedIcaos = [];
+    this.selectedIcao = null;
+    this.hoveredIcao = null;
+    this.activeProfile = null;
+    this.sse = null;
+    this.sseReconnectTimer = null;
+    this.sseState = 'disconnected';
+    this.lastEventMs = 0;
+    this.lastSseLatencyMs = 0;
+    this.providerId = 'simulated';
+    this.lastPredMs = 0;
+    this.lastGeomUpdateMs = 0;
+    this.drawCalls = 0;
+
+    this._buildGeometry();
+  }
+
+  _buildGeometry() {
+    const THREE = this.THREE;
+
+    // 1. Horizon compass ring & cardinal ticks (daylight-compatible dark backing + cyan ticks)
+    this.horizonGroup = new THREE.Group();
+    const ringPts = [];
+    const segs = 144;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      ringPts.push(
+        Math.sin(a0) * SKY_DOME_RADIUS_M, 0, -Math.cos(a0) * SKY_DOME_RADIUS_M,
+        Math.sin(a1) * SKY_DOME_RADIUS_M, 0, -Math.cos(a1) * SKY_DOME_RADIUS_M,
+      );
+    }
+    // 15-degree azimuth ticks + 15/30/60 elevation arcs at N/E/S/W
+    for (let deg = 0; deg < 360; deg += 15) {
+      const rad = (deg * Math.PI) / 180;
+      const h = deg % 90 === 0 ? 12.0 : deg % 45 === 0 ? 7.0 : 3.5;
+      ringPts.push(
+        Math.sin(rad) * SKY_DOME_RADIUS_M, 0, -Math.cos(rad) * SKY_DOME_RADIUS_M,
+        Math.sin(rad) * SKY_DOME_RADIUS_M, h, -Math.cos(rad) * SKY_DOME_RADIUS_M,
+      );
+    }
+    const ringGeo = new THREE.BufferGeometry();
+    ringGeo.setAttribute('position', new THREE.Float32BufferAttribute(ringPts, 3));
+    const ringMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.horizonLine = new THREE.LineSegments(ringGeo, ringMat);
+    this.horizonGroup.add(this.horizonLine);
+
+    // Cardinal sprites (N / E / S / W)
+    const cardinals = [
+      ['N', 0, '#fbbf24'],
+      ['E', 90, '#7dd3fc'],
+      ['S', 180, '#7dd3fc'],
+      ['W', 270, '#7dd3fc'],
+    ];
+    for (const [txt, deg, col] of cardinals) {
+      const sp = this._makeTextSprite(txt, col, 40, true);
+      const rad = (deg * Math.PI) / 180;
+      sp.position.set(Math.sin(rad) * (SKY_DOME_RADIUS_M - 4), 18, -Math.cos(rad) * (SKY_DOME_RADIUS_M - 4));
+      sp.scale.set(14, 14, 1);
+      this.horizonGroup.add(sp);
+    }
+    this.root.add(this.horizonGroup);
+
+    // 2. Batched GPU InstancedMesh for dark daylight-contrast backing halos
+    const haloGeo = new THREE.RingGeometry(0.0, 1.35, 16);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x020617,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.haloMesh = new THREE.InstancedMesh(haloGeo, haloMat, MAX_LIVE_INSTANCES);
+    this.haloMesh.count = 0;
+    this.haloMesh.frustumCulled = false;
+    this.root.add(this.haloMesh);
+
+    // 3. Batched GPU InstancedMesh for predicted aircraft reticles (hollow diamond/ring)
+    const reticleGeo = new THREE.RingGeometry(0.62, 1.05, 4);
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.reticleMesh = new THREE.InstancedMesh(reticleGeo, reticleMat, MAX_LIVE_INSTANCES);
+    this.reticleMesh.count = 0;
+    this.reticleMesh.frustumCulled = false;
+    this.reticleMesh.name = 'live-aircraft-reticles';
+    this.root.add(this.reticleMesh);
+
+    // 4. Batched GPU InstancedMesh for last-measured anchor dots
+    const dotGeo = new THREE.CircleGeometry(0.38, 12);
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.measuredDotMesh = new THREE.InstancedMesh(dotGeo, dotMat, MAX_LIVE_INSTANCES);
+    this.measuredDotMesh.count = 0;
+    this.measuredDotMesh.frustumCulled = false;
+    this.root.add(this.measuredDotMesh);
+
+    // 5. Batched GPU InstancedMesh for angular uncertainty rings
+    const uncGeo = new THREE.RingGeometry(0.92, 1.0, 24);
+    const uncMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.uncertaintyMesh = new THREE.InstancedMesh(uncGeo, uncMat, MAX_LIVE_INSTANCES);
+    this.uncertaintyMesh.count = 0;
+    this.uncertaintyMesh.frustumCulled = false;
+    this.root.add(this.uncertaintyMesh);
+
+    // 6. Extrapolation leader vectors (last measured -> predicted)
+    const vecPos = new Float32Array(MAX_LIVE_INSTANCES * 6);
+    const vecGeo = new THREE.BufferGeometry();
+    vecGeo.setAttribute('position', new THREE.BufferAttribute(vecPos, 3));
+    vecGeo.setDrawRange(0, 0);
+    const vecMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+    });
+    this.extrapLines = new THREE.LineSegments(vecGeo, vecMat);
+    this.extrapLines.frustumCulled = false;
+    this.root.add(this.extrapLines);
+
+    // 7. Recent bounded live trails on the sky dome
+    const trailPos = new Float32Array(MAX_TRAIL_VERTICES * 3);
+    const trailCol = new Float32Array(MAX_TRAIL_VERTICES * 3);
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+    trailGeo.setAttribute('color', new THREE.BufferAttribute(trailCol, 3));
+    trailGeo.setDrawRange(0, 0);
+    const trailMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.trailLines = new THREE.LineSegments(trailGeo, trailMat);
+    this.trailLines.frustumCulled = false;
+    this.root.add(this.trailLines);
+
+    // 8. Landmark beacons & compact callsign label pool (max 24 closest/selected labels to prevent clutter)
+    this.landmarkGroup = new THREE.Group();
+    this.root.add(this.landmarkGroup);
+
+    this.labelPool = [];
+    for (let i = 0; i < 24; i++) {
+      const sp = this._makeCalloutSprite();
+      sp.visible = false;
+      this.root.add(sp);
+      this.labelPool.push(sp);
+    }
+
+    this._tmpMat = new THREE.Matrix4();
+    this._tmpPos = new THREE.Vector3();
+    this._tmpQuat = new THREE.Quaternion();
+    this._tmpScale = new THREE.Vector3();
+    this._tmpColor = new THREE.Color();
+    this._tmpUp = new THREE.Vector3(0, 1, 0);
+    this._origin = new THREE.Vector3(0, 0, 0);
+  }
+
+  _makeTextSprite(text, color = '#e2e8f0', fontPx = 36, darkOutline = true) {
+    const THREE = this.THREE;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (darkOutline) {
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+      ctx.strokeText(text, 64, 64);
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(text, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    return new THREE.Sprite(mat);
+  }
+
+  _makeCalloutSprite() {
+    const THREE = this.THREE;
+    const c = document.createElement('canvas');
+    c.width = 320;
+    c.height = 96;
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    const sp = new THREE.Sprite(mat);
+    sp.userData = { canvas: c, ctx: c.getContext('2d'), tex, lastKey: '' };
+    return sp;
+  }
+
+  _updateCalloutSprite(sp, ac, freshness, isSelected) {
+    const label = ac.callsign || ac.icao_hex.toUpperCase();
+    const altTxt =
+      ac.alt_m != null
+        ? `${formatAltitude(ac.alt_m / 0.3048)}${ac.alt_source === 'barometric_only' ? ' BARO' : ''}`
+        : ac.on_ground
+          ? 'GND'
+          : 'ALT UNK';
+    const distTxt = formatDistance(ac.slant_range_m / 1000);
+    const badge =
+      freshness === 'LIVE'
+        ? 'LIVE'
+        : freshness === 'PREDICTED'
+          ? `PRED +${Math.round(ac.predAgeS || 0)}s`
+          : `STALE ${Math.round(ac.ageS || 0)}s`;
+    const key = `${label}|${altTxt}|${distTxt}|${badge}|${isSelected ? 1 : 0}`;
+    if (sp.userData.lastKey === key) return;
+    sp.userData.lastKey = key;
+
+    const { ctx, canvas, tex } = sp.userData;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Daylight-legible dark glass card with sharp outline
+    ctx.fillStyle = isSelected ? 'rgba(8, 25, 42, 0.92)' : 'rgba(2, 6, 23, 0.78)';
+    ctx.strokeStyle = isSelected
+      ? '#fbbf24'
+      : freshness === 'LIVE'
+        ? '#22d3ee'
+        : freshness === 'PREDICTED'
+          ? '#38bdf8'
+          : '#94a3b8';
+    ctx.lineWidth = isSelected ? 4 : 2.5;
+    ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+    ctx.font = '700 28px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = isSelected ? '#fef08a' : '#f8fafc';
+    ctx.fillText(label, 14, 12);
+
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle =
+      freshness === 'LIVE' ? '#34d399' : freshness === 'PREDICTED' ? '#38bdf8' : '#f59e0b';
+    ctx.fillText(badge, canvas.width - 14, 16);
+
+    ctx.font = '500 21px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(`${altTxt} · ${distTxt}`, 14, 52);
+
+    tex.needsUpdate = true;
+  }
+
+  /**
+   * Apply current yaw + fine yaw + pitch calibration strictly to `#live-sky-root`.
+   * Never modifies XR camera pose or historical `#world` transforms.
+   */
+  applyCalibrationTransform() {
+    const totalYawRad =
+      ((this.calibration.yawOffsetDeg + this.calibration.fineYawTrimDeg) * Math.PI) / 180;
+    const pitchRad = (this.calibration.pitchTrimDeg * Math.PI) / 180;
+    this.root.rotation.set(pitchRad, -totalYawRad, 0, 'YXZ');
+  }
+
+  setCalibration(yawOffsetDeg, meta = {}) {
+    this.calibration.yawOffsetDeg = yawOffsetDeg;
+    this.calibration.calibrated = true;
+    this.calibration.needsRecalibration = false;
+    if (meta.landmarkName !== undefined) this.calibration.landmarkName = meta.landmarkName;
+    if (meta.estimatedAccuracyDeg !== undefined)
+      this.calibration.estimatedAccuracyDeg = meta.estimatedAccuracyDeg;
+    this.applyCalibrationTransform();
+    this._emitStatus();
+  }
+
+  adjustFineYaw(deltaDeg) {
+    this.calibration.fineYawTrimDeg = Math.round((this.calibration.fineYawTrimDeg + deltaDeg) * 10) / 10;
+    this.applyCalibrationTransform();
+    this._emitStatus();
+  }
+
+  adjustPitchTrim(deltaDeg) {
+    this.calibration.pitchTrimDeg = Math.max(
+      -15,
+      Math.min(15, Math.round((this.calibration.pitchTrimDeg + deltaDeg) * 10) / 10),
+    );
+    this.applyCalibrationTransform();
+    this._emitStatus();
+  }
+
+  flagReferenceSpaceReset() {
+    if (this.active && this.calibration.calibrated) {
+      this.calibration.needsRecalibration = true;
+      this._emitStatus();
+    }
+  }
+
+  setObserverProfile(profile) {
+    this.activeProfile = profile;
+    this._rebuildLandmarkBeacons();
+    if (this.active) {
+      this.connectStream();
+    }
+  }
+
+  _rebuildLandmarkBeacons() {
+    while (this.landmarkGroup.children.length > 0) {
+      const ch = this.landmarkGroup.children.pop();
+      if (ch.material?.map) ch.material.map.dispose();
+      if (ch.material) ch.material.dispose();
+      if (ch.geometry) ch.geometry.dispose();
+    }
+    if (!this.activeProfile || !Array.isArray(this.activeProfile.landmarks)) return;
+
+    const THREE = this.THREE;
+    const obsLat = this.activeProfile.lat_deg;
+    const obsLon = this.activeProfile.lon_deg;
+    const obsAlt = (this.activeProfile.elevation_m || 0) + (this.activeProfile.height_above_ground_m || 1.7);
+    const cosLat = Math.cos((obsLat * Math.PI) / 180);
+
+    for (const lm of this.activeProfile.landmarks) {
+      const dn = (lm.lat_deg - obsLat) * 111132.0;
+      const de = (lm.lon_deg - obsLon) * 111320.0 * cosLat;
+      const du = (lm.elevation_m || 0) - obsAlt;
+      const [x, y, z] = enuToSkyDome([de, dn, du], SKY_DOME_RADIUS_M - 3);
+
+      const sp = this._makeTextSprite(`▲ ${lm.name.slice(0, 14)}`, '#fbbf24', 22, true);
+      sp.position.set(x, Math.max(y, 4) + 7, z);
+      sp.scale.set(22, 22, 1);
+      this.landmarkGroup.add(sp);
+
+      const pinGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x, 0, z),
+        new THREE.Vector3(x, Math.max(y, 4) + 3, z),
+      ]);
+      const pinMat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 });
+      this.landmarkGroup.add(new THREE.Line(pinGeo, pinMat));
+    }
+  }
+
+  setActive(enabled) {
+    this.active = Boolean(enabled);
+    this.root.visible = this.active;
+    if (this.active) {
+      this.applyCalibrationTransform();
+      this.connectStream();
+    } else {
+      this.disconnectStream();
+      this.selectedIcao = null;
+    }
+    this._emitStatus();
+  }
+
+  setPassthroughVisuals(enabled, simulated = false) {
+    this.passthroughMode = Boolean(enabled);
+    this.simulatedPassthrough = Boolean(simulated);
+    this.horizonLine.material.opacity = this.passthroughMode ? 0.55 : 0.42;
+    this._emitStatus();
+  }
+
+  connectStream() {
+    this.disconnectStream();
+    if (!this.activeProfile) return;
+    const obsLat = this.activeProfile.lat_deg;
+    const obsLon = this.activeProfile.lon_deg;
+    const obsAlt = (this.activeProfile.elevation_m || 0) + (this.activeProfile.height_above_ground_m || 1.7);
+    const r = this.prefs.radiusKm || 100;
+    const url = `/api/v1/live/stream?lat=${obsLat.toFixed(6)}&lon=${obsLon.toFixed(6)}&alt_m=${obsAlt.toFixed(1)}&radius_km=${r}`;
+
+    this.sseState = 'connecting';
+    this._emitStatus();
+
+    const es = new EventSource(url);
+    this.sse = es;
+
+    es.addEventListener('snapshot', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        this.sseState = 'connected';
+        this.providerId = msg.provider_id || this.providerId;
+        this.lastEventMs = Date.now();
+        this.lastSseLatencyMs = Math.max(0, this.lastEventMs - (msg.server_delivered_ms || this.lastEventMs));
+        this._applySnapshot(msg.aircraft || []);
+        this._emitStatus();
+      } catch (e) {
+        console.warn('LiveSky snapshot parse failed:', e);
+      }
+    });
+
+    es.addEventListener('delta', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        this.sseState = 'connected';
+        this.providerId = msg.provider_id || this.providerId;
+        this.lastEventMs = Date.now();
+        this.lastSseLatencyMs = Math.max(0, this.lastEventMs - (msg.server_delivered_ms || this.lastEventMs));
+        this._applyDelta(msg.updated || [], msg.removed || []);
+        this._emitStatus();
+      } catch (e) {
+        console.warn('LiveSky delta parse failed:', e);
+      }
+    });
+
+    es.addEventListener('heartbeat', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        this.providerId = msg.active_provider || this.providerId;
+        this.lastEventMs = Date.now();
+        this._emitStatus();
+      } catch {}
+    });
+
+    es.onerror = () => {
+      this.sseState = 'reconnecting';
+      this._emitStatus();
+    };
+  }
+
+  disconnectStream() {
+    if (this.sse) {
+      this.sse.close();
+      this.sse = null;
+    }
+    if (this.sseReconnectTimer) {
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = null;
+    }
+    this.sseState = 'disconnected';
+  }
+
+  _applySnapshot(list) {
+    this.aircraftMap.clear();
+    const now = performance.now();
+    for (const ac of list) {
+      this.aircraftMap.set(ac.icao_hex, {
+        data: ac,
+        blendFromEnu: ac.predicted_enu_m || ac.measured_enu_m,
+        blendStartMs: now,
+        trailEnu: (ac.trail || []).map((pt) => this._trailPtToEnu(pt)).filter(Boolean),
+      });
+    }
+  }
+
+  _applyDelta(updated, removed) {
+    const now = performance.now();
+    for (const icao of removed) {
+      this.aircraftMap.delete(icao);
+      if (this.selectedIcao === icao) this.selectedIcao = null;
+    }
+    for (const ac of updated) {
+      const prev = this.aircraftMap.get(ac.icao_hex);
+      const trailEnu = prev ? prev.trailEnu : [];
+      if (ac.measured_enu_m) {
+        trailEnu.push(ac.measured_enu_m);
+        if (trailEnu.length > 90) trailEnu.shift();
+      }
+      this.aircraftMap.set(ac.icao_hex, {
+        data: ac,
+        blendFromEnu: prev?.lastRenderedEnu || ac.measured_enu_m,
+        blendStartMs: now,
+        trailEnu,
+      });
+    }
+  }
+
+  _trailPtToEnu(pt) {
+    if (!this.activeProfile) return null;
+    const obsLat = this.activeProfile.lat_deg;
+    const obsLon = this.activeProfile.lon_deg;
+    const obsAlt = (this.activeProfile.elevation_m || 0) + (this.activeProfile.height_above_ground_m || 1.7);
+    const cosLat = Math.cos((obsLat * Math.PI) / 180);
+    const dn = (pt.lat_deg - obsLat) * 111132.0;
+    const de = (pt.lon_deg - obsLon) * 111320.0 * cosLat;
+    const du = (pt.alt_m != null ? pt.alt_m : obsAlt) - obsAlt;
+    return [de, dn, du];
+  }
+
+  /**
+   * Frame tick: update bounded kinematic predictions, smooth 0.5 s blending,
+   * instanced GPU buffers, trails, and top-N uncluttered callsign callouts.
+   */
+  tick(cameraWorldPos) {
+    if (!this.active) return;
+
+    const t0 = performance.now();
+    const nowUtcMs = Date.now();
+    const nowPerf = t0;
+    const markerScale = this.prefs.markerScale || 1.0;
+    const brightness = this.prefs.brightness || 1.0;
+
+    let idx = 0;
+    let vecOffset = 0;
+    let trailVerts = 0;
+    const vecArr = this.extrapLines.geometry.attributes.position.array;
+    const trailPosArr = this.trailLines.geometry.attributes.position.array;
+    const trailColArr = this.trailLines.geometry.attributes.color.array;
+
+    const labelCandidates = [];
+    this.orderedIcaos.length = 0;
+
+    for (const [icao, entry] of this.aircraftMap.entries()) {
+      if (idx >= MAX_LIVE_INSTANCES) break;
+      const ac = entry.data;
+      const pred = extrapolateEnu(ac, nowUtcMs);
+      if (pred.freshness === 'EXPIRED') continue;
+
+      // Smooth 500 ms visual blending after each new observation to avoid jarring jumps
+      const blendT = Math.min(1, (nowPerf - entry.blendStartMs) / 500);
+      const smoothEnu = entry.blendFromEnu
+        ? [
+            entry.blendFromEnu[0] + (pred.enu[0] - entry.blendFromEnu[0]) * blendT,
+            entry.blendFromEnu[1] + (pred.enu[1] - entry.blendFromEnu[1]) * blendT,
+            entry.blendFromEnu[2] + (pred.enu[2] - entry.blendFromEnu[2]) * blendT,
+          ]
+        : pred.enu;
+      entry.lastRenderedEnu = smoothEnu;
+
+      const [px, py, pz] = enuToSkyDome(smoothEnu, SKY_DOME_RADIUS_M);
+      const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, SKY_DOME_RADIUS_M + 0.5);
+
+      // Orient billboards cleanly toward the observer at the sky dome center
+      this._tmpPos.set(px, py, pz);
+      this._tmpMat.lookAt(this._tmpPos, this._origin, this._tmpUp);
+      this._tmpQuat.setFromRotationMatrix(this._tmpMat);
+
+      const isSel = icao === this.selectedIcao;
+      const isHov = icao === this.hoveredIcao;
+      const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale;
+
+      // Color by freshness & altitude state (daylight-legible)
+      if (isSel) {
+        this._tmpColor.setHex(0xfbbf24);
+      } else if (pred.freshness === 'LIVE') {
+        this._tmpColor.setHex(ac.alt_source === 'unknown' ? 0xe879f9 : 0x22d3ee);
+      } else if (pred.freshness === 'PREDICTED') {
+        this._tmpColor.setHex(0x38bdf8);
+      } else {
+        this._tmpColor.setHex(0x94a3b8);
+      }
+      this._tmpColor.multiplyScalar(brightness);
+
+      // Backing halo
+      this._tmpScale.set(baseSz, baseSz, 1);
+      this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this.haloMesh.setMatrixAt(idx, this._tmpMat);
+
+      // Predicted reticle
+      this.reticleMesh.setMatrixAt(idx, this._tmpMat);
+      this.reticleMesh.setColorAt(idx, this._tmpColor);
+
+      // Uncertainty ring (radius proportional to angular uncertainty in degrees)
+      const angUncRad = ((ac.estimated_ang_uncertainty_deg || 0.5) * Math.PI) / 180;
+      const uncRadius = Math.max(baseSz * 1.15, Math.min(28, SKY_DOME_RADIUS_M * Math.tan(angUncRad)));
+      this._tmpScale.set(uncRadius, uncRadius, 1);
+      this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this.uncertaintyMesh.setMatrixAt(idx, this._tmpMat);
+      this.uncertaintyMesh.setColorAt(idx, this._tmpColor);
+
+      // Measured anchor dot
+      this._tmpPos.set(mx, my, mz);
+      this._tmpMat.lookAt(this._tmpPos, this._origin, this._tmpUp);
+      this._tmpQuat.setFromRotationMatrix(this._tmpMat);
+      this._tmpScale.set(baseSz * 0.85, baseSz * 0.85, 1);
+      this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this.measuredDotMesh.setMatrixAt(idx, this._tmpMat);
+      this.measuredDotMesh.setColorAt(idx, this._tmpColor);
+
+      // Extrapolation leader line
+      vecArr[vecOffset++] = mx;
+      vecArr[vecOffset++] = my;
+      vecArr[vecOffset++] = mz;
+      vecArr[vecOffset++] = px;
+      vecArr[vecOffset++] = py;
+      vecArr[vecOffset++] = pz;
+
+      // Recent bounded live trail
+      if (this.prefs.showTrails && entry.trailEnu.length >= 2) {
+        const nPts = entry.trailEnu.length;
+        for (let t = 0; t < nPts - 1 && trailVerts + 2 <= MAX_TRAIL_VERTICES; t++) {
+          const a = enuToSkyDome(entry.trailEnu[t], SKY_DOME_RADIUS_M + 1.5);
+          const b = enuToSkyDome(entry.trailEnu[t + 1], SKY_DOME_RADIUS_M + 1.5);
+          const fade = (t + 1) / nPts;
+          const baseV = trailVerts * 3;
+          trailPosArr[baseV] = a[0];
+          trailPosArr[baseV + 1] = a[1];
+          trailPosArr[baseV + 2] = a[2];
+          trailPosArr[baseV + 3] = b[0];
+          trailPosArr[baseV + 4] = b[1];
+          trailPosArr[baseV + 5] = b[2];
+
+          const cr = this._tmpColor.r * fade;
+          const cg = this._tmpColor.g * fade;
+          const cb = this._tmpColor.b * fade;
+          trailColArr[baseV] = cr;
+          trailColArr[baseV + 1] = cg;
+          trailColArr[baseV + 2] = cb;
+          trailColArr[baseV + 3] = cr;
+          trailColArr[baseV + 4] = cg;
+          trailColArr[baseV + 5] = cb;
+          trailVerts += 2;
+        }
+      }
+
+      this.orderedIcaos.push(icao);
+      if (this.prefs.showLabels || isSel || isHov) {
+        labelCandidates.push({
+          icao,
+          ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
+          freshness: pred.freshness,
+          pos: [px, py, pz],
+          priority: (isSel ? -1e9 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
+          isSel,
+        });
+      }
+      idx++;
+    }
+
+    this.lastPredMs = performance.now() - t0;
+
+    // Commit GPU buffers
+    const tGeom = performance.now();
+    this.haloMesh.count = idx;
+    this.reticleMesh.count = idx;
+    this.measuredDotMesh.count = idx;
+    this.uncertaintyMesh.count = idx;
+    this.haloMesh.instanceMatrix.needsUpdate = true;
+    this.reticleMesh.instanceMatrix.needsUpdate = true;
+    if (this.reticleMesh.instanceColor) this.reticleMesh.instanceColor.needsUpdate = true;
+    this.measuredDotMesh.instanceMatrix.needsUpdate = true;
+    if (this.measuredDotMesh.instanceColor) this.measuredDotMesh.instanceColor.needsUpdate = true;
+    this.uncertaintyMesh.instanceMatrix.needsUpdate = true;
+    if (this.uncertaintyMesh.instanceColor) this.uncertaintyMesh.instanceColor.needsUpdate = true;
+
+    this.extrapLines.geometry.setDrawRange(0, idx * 2);
+    this.extrapLines.geometry.attributes.position.needsUpdate = true;
+
+    this.trailLines.visible = this.prefs.showTrails;
+    this.trailLines.geometry.setDrawRange(0, trailVerts);
+    this.trailLines.geometry.attributes.position.needsUpdate = true;
+    this.trailLines.geometry.attributes.color.needsUpdate = true;
+
+    // Update uncluttered callout sprites (top 18 closest + selected/hovered)
+    labelCandidates.sort((a, b) => a.priority - b.priority);
+    const maxLabels = Math.min(this.labelPool.length, 18);
+    for (let i = 0; i < this.labelPool.length; i++) {
+      const sp = this.labelPool[i];
+      if (i < maxLabels && i < labelCandidates.length) {
+        const c = labelCandidates[i];
+        this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel);
+        sp.position.set(c.pos[0], c.pos[1] + 9.5 * markerScale, c.pos[2]);
+        sp.scale.set(28 * markerScale, 8.4 * markerScale, 1);
+        sp.visible = true;
+      } else {
+        sp.visible = false;
+      }
+    }
+
+    this.lastGeomUpdateMs = performance.now() - tGeom;
+    this.drawCalls = 7 + Math.min(maxLabels, labelCandidates.length);
+  }
+
+  /**
+   * Raycast a world-space ray against the batched live aircraft reticles.
+   * Returns the matched aircraft record or null.
+   */
+  pickWithRay(raycaster) {
+    if (!this.active || this.reticleMesh.count === 0) return null;
+    const hits = raycaster.intersectObject(this.reticleMesh, false);
+    if (!hits.length || hits[0].instanceId == null) return null;
+    const icao = this.orderedIcaos[hits[0].instanceId];
+    if (!icao) return null;
+    const entry = this.aircraftMap.get(icao);
+    return entry ? { icao, data: entry.data, point: hits[0].point, distance: hits[0].distance } : null;
+  }
+
+  selectAircraft(icao) {
+    this.selectedIcao = icao || null;
+    const entry = icao ? this.aircraftMap.get(icao) : null;
+    if (this.callbacks.onSelectAircraft) {
+      this.callbacks.onSelectAircraft(entry ? entry.data : null);
+    }
+  }
+
+  getSelectedAircraft() {
+    if (!this.selectedIcao) return null;
+    const entry = this.aircraftMap.get(this.selectedIcao);
+    if (!entry) return null;
+    const pred = extrapolateEnu(entry.data, Date.now());
+    return { ...entry.data, freshness: pred.freshness, observation_age_s: pred.ageS, prediction_age_s: pred.predAgeS };
+  }
+
+  _emitStatus() {
+    if (!this.callbacks.onStatusChange) return;
+    this.callbacks.onStatusChange({
+      active: this.active,
+      passthroughMode: this.passthroughMode,
+      simulatedPassthrough: this.simulatedPassthrough,
+      sseState: this.sseState,
+      providerId: this.providerId,
+      aircraftCount: this.aircraftMap.size,
+      lastSseLatencyMs: this.lastSseLatencyMs,
+      lastPredMs: this.lastPredMs,
+      lastGeomUpdateMs: this.lastGeomUpdateMs,
+      drawCalls: this.drawCalls,
+      calibration: { ...this.calibration },
+      profile: this.activeProfile,
+    });
+  }
+
+  dispose() {
+    this.disconnectStream();
+    this.scene.remove(this.root);
+    this.root.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (obj.material.map) obj.material.map.dispose();
+        obj.material.dispose();
+      }
+    });
+  }
+}

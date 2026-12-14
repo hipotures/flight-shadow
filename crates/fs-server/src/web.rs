@@ -5,8 +5,9 @@ use anyhow::Result;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use fs_clickhouse::flow::{FlowQueryParams, FlowSourceMode};
@@ -15,14 +16,22 @@ use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
 use fs_clickhouse::{BenchmarkContext, QueryTag, next_id, scope_benchmark_context};
 use fs_core::flow::encode_fsf1;
 use fs_core::geo_layers::GeoLod;
+use fs_core::live::{LandmarkRef, ObserverProfile, compute_landmark_calibration};
 use fs_core::segmentation::{
     SegmentationConfig, TrajectorySegment, parse_segment_id, segment_observations,
 };
+use futures_core::Stream;
 use laravel::http::middleware::TrustHosts;
 use laravel::prelude::{Application, Router as LaravelRouter};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -1071,6 +1080,356 @@ async fn query_flow_bin(
     Ok(resp)
 }
 
+// ---------------------------------------------------------------------------
+// M5 — Live Sky, SSE Streaming, Observer Profiles & Calibration Endpoints
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LiveQuery {
+    lat: Option<f64>,
+    lon: Option<f64>,
+    alt_m: Option<f64>,
+    radius_km: Option<f64>,
+    include_trails: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SwitchProviderBody {
+    provider_id: String,
+    poll_interval_ms: Option<u64>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    alt_m: Option<f64>,
+    radius_km: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct CalibrateBody {
+    observer: ObserverProfile,
+    landmark: LandmarkRef,
+    xr_ray_dir: [f64; 3],
+}
+
+async fn get_live_status(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let metrics = app.live_hub.metrics().await;
+    json_with_observability(serde_json::to_value(metrics).unwrap_or_default(), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn post_live_provider(
+    State(app): State<AppState>,
+    Json(body): Json<SwitchProviderBody>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    if let (Some(lat), Some(lon)) = (body.lat, body.lon) {
+        app.live_hub
+            .set_region(crate::live::LiveRegion {
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_m: body.alt_m.unwrap_or(241.0),
+                radius_km: body.radius_km.unwrap_or(100.0),
+            })
+            .await;
+    }
+    app.live_hub
+        .switch_provider(body.provider_id.trim(), body.poll_interval_ms)
+        .await
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    let metrics = app.live_hub.metrics().await;
+    json_with_observability(serde_json::to_value(metrics).unwrap_or_default(), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn get_live_snapshot(
+    State(app): State<AppState>,
+    Query(q): Query<LiveQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let lat = q.lat.unwrap_or(50.077702);
+    let lon = q.lon.unwrap_or(19.7848);
+    let alt_m = q.alt_m.unwrap_or(249.0);
+    let radius_km = q.radius_km.unwrap_or(100.0).clamp(5.0, 450.0);
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return Err(bad_request("invalid observer lat/lon"));
+    }
+    app.live_hub
+        .set_region(crate::live::LiveRegion {
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_m,
+            radius_km,
+        })
+        .await;
+    let include_trails = q.include_trails.unwrap_or(true);
+    let t_proc = Instant::now();
+    let (aircraft, provider_id, server_delivered_ms) = app
+        .live_hub
+        .snapshot_for(lat, lon, alt_m, radius_km, include_trails)
+        .await;
+    let process_ms = t_proc.elapsed().as_secs_f64() * 1000.0;
+    let metrics = app.live_hub.metrics().await;
+
+    json_with_observability(
+        json!({
+            "kind": "snapshot",
+            "provider_id": provider_id,
+            "server_delivered_ms": server_delivered_ms,
+            "observer": {
+                "lat_deg": lat,
+                "lon_deg": lon,
+                "alt_m": alt_m,
+                "radius_km": radius_km,
+            },
+            "count": aircraft.len(),
+            "aircraft": aircraft,
+            "metrics": {
+                "poll_interval_ms": metrics.poll_interval_ms,
+                "connected_sse_clients": metrics.connected_sse_clients,
+                "registry": metrics.registry,
+            },
+            "safety_disclaimer": metrics.safety_disclaimer,
+        }),
+        &req_id,
+        &[],
+        t0,
+        0.0,
+        process_ms,
+    )
+}
+
+struct MpscSseStream {
+    rx: mpsc::Receiver<std::result::Result<SseEvent, Infallible>>,
+    hub: Arc<crate::live::LiveSkyHub>,
+}
+
+impl Drop for MpscSseStream {
+    fn drop(&mut self) {
+        self.hub.connected_clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Stream for MpscSseStream {
+    type Item = std::result::Result<SseEvent, Infallible>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+async fn get_live_stream(
+    State(app): State<AppState>,
+    Query(q): Query<LiveQuery>,
+) -> ApiResponse {
+    let lat = q.lat.unwrap_or(50.077702);
+    let lon = q.lon.unwrap_or(19.7848);
+    let alt_m = q.alt_m.unwrap_or(249.0);
+    let radius_km = q.radius_km.unwrap_or(100.0).clamp(5.0, 450.0);
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return Err(bad_request("invalid observer lat/lon"));
+    }
+
+    let hub = Arc::clone(&app.live_hub);
+    hub.set_region(crate::live::LiveRegion {
+        lat_deg: lat,
+        lon_deg: lon,
+        alt_m,
+        radius_km,
+    })
+    .await;
+
+    let (tx, rx) = mpsc::channel::<std::result::Result<SseEvent, Infallible>>(32);
+    hub.connected_clients.fetch_add(1, Ordering::Relaxed);
+    let hub_task = Arc::clone(&hub);
+
+    tokio::spawn(async move {
+        let mut bcast = hub_task.subscribe();
+
+        let (aircraft, provider_id, delivered_ms) = hub_task
+            .snapshot_for(lat, lon, alt_m, radius_km, true)
+            .await;
+        let snap_payload = json!({
+            "kind": "snapshot",
+            "provider_id": provider_id,
+            "server_delivered_ms": delivered_ms,
+            "observer": { "lat_deg": lat, "lon_deg": lon, "alt_m": alt_m, "radius_km": radius_km },
+            "aircraft": aircraft,
+        });
+        if tx
+            .send(Ok(SseEvent::default()
+                .event("snapshot")
+                .data(snap_payload.to_string())))
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        let mut hb = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            tokio::select! {
+                msg = bcast.recv() => {
+                    match msg {
+                        Ok(delta) => {
+                            let updated = hub_task
+                                .project_subset(&delta.updated_icaos, lat, lon, alt_m, radius_km)
+                                .await;
+                            let payload = json!({
+                                "kind": "delta",
+                                "seq": delta.seq,
+                                "provider_id": delta.provider_id,
+                                "server_delivered_ms": Utc::now().timestamp_millis(),
+                                "poll_latency_ms": delta.poll_latency_ms,
+                                "normalize_latency_ms": delta.normalize_latency_ms,
+                                "updated": updated,
+                                "removed": delta.removed_icaos,
+                            });
+                            if tx.try_send(Ok(SseEvent::default().event("delta").data(payload.to_string()))).is_err()
+                                && tx.is_closed()
+                            {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            let (ac, pid, dms) = hub_task
+                                .snapshot_for(lat, lon, alt_m, radius_km, true)
+                                .await;
+                            let resync = json!({
+                                "kind": "resync",
+                                "skipped_events": skipped,
+                                "provider_id": pid,
+                                "server_delivered_ms": dms,
+                                "aircraft": ac,
+                            });
+                            if tx.send(Ok(SseEvent::default().event("snapshot").data(resync.to_string()))).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = hb.tick() => {
+                    let metrics = hub_task.metrics().await;
+                    let hb_payload = json!({
+                        "kind": "heartbeat",
+                        "server_delivered_ms": Utc::now().timestamp_millis(),
+                        "active_provider": metrics.active_provider,
+                        "connected_sse_clients": metrics.connected_sse_clients,
+                        "registry": metrics.registry,
+                    });
+                    if tx.try_send(Ok(SseEvent::default().event("heartbeat").data(hb_payload.to_string()))).is_err()
+                        && tx.is_closed()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(Sse::new(MpscSseStream { rx, hub })
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response())
+}
+
+async fn post_live_calibrate(Json(body): Json<CalibrateBody>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let res = compute_landmark_calibration(&body.observer, &body.landmark, body.xr_ray_dir)
+        .map_err(bad_request)?;
+    json_with_observability(serde_json::to_value(res).unwrap_or_default(), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn list_observer_profiles(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let profiles = app.live_hub.profiles.list().await;
+    json_with_observability(json!({ "profiles": profiles }), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn upsert_observer_profile(
+    State(app): State<AppState>,
+    Json(profile): Json<ObserverProfile>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let saved = app
+        .live_hub
+        .profiles
+        .upsert(profile)
+        .await
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    json_with_observability(json!({ "profile": saved }), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn delete_observer_profile(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let removed = app
+        .live_hub
+        .profiles
+        .delete(&id)
+        .await
+        .map_err(internal_error)?;
+    if !removed {
+        return Err(not_found(format!("observer profile '{id}' not found")));
+    }
+    json_with_observability(json!({ "deleted": id }), &req_id, &[], t0, 0.0, 0.0)
+}
+
+async fn export_observer_profiles(State(app): State<AppState>) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let profiles = app.live_hub.profiles.list().await;
+    json_with_observability(
+        json!({
+            "schema": "flightshadow.observer_profiles.v1",
+            "exported_utc": Utc::now().to_rfc3339(),
+            "profiles": profiles,
+        }),
+        &req_id,
+        &[],
+        t0,
+        0.0,
+        0.0,
+    )
+}
+
+#[derive(Deserialize)]
+struct ImportProfilesBody {
+    profiles: Vec<ObserverProfile>,
+}
+
+async fn import_observer_profiles(
+    State(app): State<AppState>,
+    Json(body): Json<ImportProfilesBody>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let count = app
+        .live_hub
+        .profiles
+        .import_all(body.profiles)
+        .await
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    let profiles = app.live_hub.profiles.list().await;
+    json_with_observability(
+        json!({ "imported": count, "profiles": profiles }),
+        &req_id,
+        &[],
+        t0,
+        0.0,
+        0.0,
+    )
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -1124,6 +1483,27 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/geo/tile/{lod}/{tx}/{ty}", get(get_geo_tile))
         .route("/api/v1/flow", get(query_flow_json))
         .route("/api/v1/flow.bin", get(query_flow_bin))
+        .route("/api/v1/live/status", get(get_live_status))
+        .route("/api/v1/live/provider", post(post_live_provider))
+        .route("/api/v1/live/snapshot", get(get_live_snapshot))
+        .route("/api/v1/live/stream", get(get_live_stream))
+        .route("/api/v1/live/calibrate", post(post_live_calibrate))
+        .route(
+            "/api/v1/observer-profiles",
+            get(list_observer_profiles).post(upsert_observer_profile),
+        )
+        .route(
+            "/api/v1/observer-profiles/export",
+            get(export_observer_profiles),
+        )
+        .route(
+            "/api/v1/observer-profiles/import",
+            post(import_observer_profiles),
+        )
+        .route(
+            "/api/v1/observer-profiles/{id}",
+            delete(delete_observer_profile),
+        )
         .layer(middleware::from_fn(propagate_benchmark_headers))
         .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {

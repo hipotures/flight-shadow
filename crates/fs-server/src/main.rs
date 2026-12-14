@@ -1,11 +1,13 @@
 //! FlightShadow HTTP API server (Laravel Rust + Axum + Tokio + ClickHouse).
 
+mod live;
 mod web;
 
 use anyhow::Result;
 use clap::Parser;
 use fs_clickhouse::{ClickHouseConfig, ClickHouseStore};
 use fs_core::geo_layers::GeoTileProvider;
+use live::LiveSkyHub;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,6 +30,22 @@ struct Settings {
     clickhouse_user: String,
     #[arg(long, env = "CLICKHOUSE_PASSWORD", default_value = "")]
     clickhouse_password: String,
+    #[arg(long, env = "FS_LIVE_PROVIDER", default_value = "simulated")]
+    live_provider: String,
+    #[arg(long, env = "FS_LIVE_POLL_MS", default_value = "2000")]
+    live_poll_ms: u64,
+    #[arg(long, env = "FS_READSB_URL")]
+    readsb_url: Option<String>,
+    #[arg(long, env = "FS_ADSBLOL_URL")]
+    adsblol_url: Option<String>,
+    #[arg(long, env = "FS_LIVE_REPLAY_PATH")]
+    live_replay_path: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "FS_PROFILES_PATH",
+        default_value = "/home/user/flightshadow-data/observer-profiles.json"
+    )]
+    profiles_path: PathBuf,
 }
 
 #[derive(Clone)]
@@ -35,6 +53,7 @@ pub struct AppState {
     pub store: ClickHouseStore,
     pub web_dir: PathBuf,
     pub geo_store: Arc<GeoTileProvider>,
+    pub live_hub: Arc<LiveSkyHub>,
 }
 
 async fn shutdown_signal() {
@@ -101,10 +120,20 @@ async fn main() -> Result<()> {
         }
     };
 
+    let live_hub = LiveSkyHub::new(
+        s.live_provider,
+        s.live_poll_ms,
+        s.readsb_url,
+        s.adsblol_url,
+        s.live_replay_path,
+        s.profiles_path,
+    );
+
     let app = AppState {
         store,
         web_dir: s.web_dir,
         geo_store: Arc::new(geo_store),
+        live_hub,
     };
     let router = web::router(app).await?;
     let listener = tokio::net::TcpListener::bind(s.bind).await?;

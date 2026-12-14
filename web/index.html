@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/icon-192.png?v=1">
   <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
   <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
-  <link rel="stylesheet" href="/static/styles.css?v=3.5">
+  <link rel="stylesheet" href="/static/styles.css?v=5.0">
   <script src="/vendor/aframe.min.js"></script>
   <script type="module" src="/vendor/the-mechanics/the-mechanics.js"></script>
 </head>
@@ -20,7 +20,7 @@
   <a-scene
     id="fs-scene"
     background="color: #02050b"
-    renderer="antialias: true; foveationLevel: 1"
+    renderer="antialias: true; alpha: true; foveationLevel: 1"
     loading-screen="enabled: false"
     webxr="optionalFeatures: local-floor, bounded-floor, hand-tracking"
     vr-mode-ui="enabled: true"
@@ -55,6 +55,105 @@
       </header>
 
       <div id="panel-body" class="tm-panel__body fs-stack">
+        <!-- Mode Switcher: Historical Archive vs Live Sky MR -->
+        <div class="fs-btn-row fs-mode-tabs" role="tablist" aria-label="Application mode">
+          <button id="btn-mode-historical" class="tm-btn tm-btn--sm tm-btn--primary" role="tab" aria-selected="true">Historical</button>
+          <button id="btn-mode-live" class="tm-btn tm-btn--sm" role="tab" aria-selected="false">Live Sky (MR)</button>
+        </div>
+
+        <!-- M5 Live Sky Controls (isolated from Historical Archive controls) -->
+        <div id="live-sky-controls" class="fs-stack" hidden>
+          <section class="fs-section">
+            <div class="fs-label-row">
+              <label class="fs-label" for="live-profile-select">Observer Profile</label>
+              <div class="fs-quick-btns">
+                <button id="btn-live-phone-gps" class="tm-btn tm-btn--sm" data-tm-tip="Use browser/phone geolocation">GPS</button>
+                <button id="btn-live-from-airport" class="tm-btn tm-btn--sm" data-tm-tip="Create profile at current airport">+Apt</button>
+              </div>
+            </div>
+            <select id="live-profile-select" class="tm-select fs-select"></select>
+            <div class="fs-meta-line fs-mono" id="live-profile-coords">—</div>
+            <div class="fs-btn-row" style="margin-top:4px;">
+              <button id="btn-live-export-profiles" class="tm-btn tm-btn--sm">Export</button>
+              <button id="btn-live-import-profiles" class="tm-btn tm-btn--sm">Import</button>
+              <input id="live-import-file" type="file" accept="application/json" hidden>
+            </div>
+          </section>
+
+          <section class="fs-section">
+            <div class="fs-grid-2">
+              <div>
+                <label class="fs-label" for="live-provider-select">Live ADS-B Feed</label>
+                <select id="live-provider-select" class="tm-select fs-select">
+                  <option value="simulated" selected>Simulated Sky</option>
+                  <option value="replay">Recorded Replay</option>
+                  <option value="adsblol">ADSB.lol (Public)</option>
+                  <option value="readsb">Local readsb</option>
+                </select>
+              </div>
+              <div>
+                <label class="fs-label" for="live-radius-select">Sky Radius</label>
+                <select id="live-radius-select" class="tm-select fs-select">
+                  <option value="50">50 km</option>
+                  <option value="100" selected>100 km</option>
+                  <option value="200">200 km</option>
+                  <option value="350">350 km</option>
+                </select>
+              </div>
+            </div>
+            <div class="fs-meta-line fs-mono" id="live-feed-status">SSE: disconnected</div>
+          </section>
+
+          <section class="fs-section">
+            <div class="fs-label-row">
+              <label class="fs-label" for="live-landmark-select">True-North Calibration</label>
+              <span class="fs-mono fs-meta-line" id="live-cal-badge">Uncalibrated</span>
+            </div>
+            <select id="live-landmark-select" class="tm-select fs-select"></select>
+            <div class="fs-btn-row" style="margin-top:4px;">
+              <button id="btn-live-calibrate" class="tm-btn tm-btn--sm tm-btn--primary">Capture Sightline</button>
+              <button id="btn-live-yaw-minus" class="tm-btn tm-btn--sm">-0.5°</button>
+              <button id="btn-live-yaw-plus" class="tm-btn tm-btn--sm">+0.5°</button>
+            </div>
+            <div class="fs-meta-line fs-mono" id="live-cal-detail">Aim at landmark &amp; capture true-north yaw</div>
+          </section>
+
+          <section class="fs-section">
+            <div class="fs-label-row">
+              <span class="fs-label">Mixed Reality / Passthrough</span>
+              <span class="fs-mono fs-meta-line" id="live-xr-cap">Checking XR…</span>
+            </div>
+            <div class="fs-btn-row">
+              <button id="btn-enter-ar" class="tm-btn tm-btn--sm tm-btn--primary" disabled>Enter Live MR (AR)</button>
+              <button id="btn-sim-passthrough" class="tm-btn tm-btn--sm">Sim Passthrough</button>
+            </div>
+          </section>
+
+          <section class="fs-section">
+            <div class="fs-slider-row">
+              <label class="fs-label" for="live-marker-size">Marker Size <span class="fs-mono" id="live-marker-size-val">1.0×</span></label>
+              <input id="live-marker-size" class="fs-range" type="range" min="0.5" max="2.0" step="0.1" value="1.0">
+            </div>
+            <div class="fs-slider-row">
+              <label class="fs-label" for="live-brightness">Brightness <span class="fs-mono" id="live-brightness-val">1.0×</span></label>
+              <input id="live-brightness" class="fs-range" type="range" min="0.4" max="2.0" step="0.1" value="1.0">
+            </div>
+            <div class="fs-label-row fs-meta-line">
+              <label><input id="live-labels-toggle" type="checkbox" checked> Labels</label>
+              <label><input id="live-trails-toggle" type="checkbox" checked> Live Trails</label>
+              <label><input id="live-hist-overlay-toggle" type="checkbox"> Hist. Overlay</label>
+            </div>
+            <div class="fs-slider-row" id="live-hist-opacity-row" hidden>
+              <label class="fs-label" for="live-hist-opacity">Historical Opacity <span class="fs-mono" id="live-hist-opacity-val">35%</span></label>
+              <input id="live-hist-opacity" class="fs-range" type="range" min="0.1" max="0.9" step="0.05" value="0.35">
+            </div>
+            <div class="fs-meta-line fs-live-safety">
+              OBSERVATIONAL ONLY — Not for aviation navigation or collision avoidance. ADS-B coverage is incomplete; absence of a marker never indicates clear airspace.
+            </div>
+          </section>
+        </div>
+
+        <div id="historical-controls" class="fs-stack">
         <!-- Airport Search & Teleport -->
         <section class="fs-section">
           <div class="fs-label-row">
@@ -262,6 +361,7 @@
             <button class="tm-btn tm-btn--sm" data-cam="horizon">Horizon</button>
           </div>
         </section>
+        </div>
       </div>
     </aside>
 
@@ -311,6 +411,15 @@
         <div class="fs-btn-row">
           <button id="btn-teleport-airport" class="tm-btn tm-btn--sm tm-btn--primary">Teleport Here</button>
         </div>
+      </div>
+
+      <!-- Selected Live Aircraft Inspector (M5) -->
+      <div id="live-inspector-panel" class="fs-inspector" hidden>
+        <div class="fs-label-row">
+          <span class="fs-label">Live Aircraft Telemetry</span>
+          <button id="btn-clear-live-selection" class="tm-btn tm-btn--sm">Clear</button>
+        </div>
+        <div id="live-inspector-body" class="fs-mono fs-inspector__body"></div>
       </div>
 
       <!-- Selected Flight Inspector -->
@@ -378,6 +487,6 @@
     <div id="loading-pill" class="fs-loading fs-mono" hidden>Loading trajectories…</div>
   </div>
 
-  <script type="module" src="/static/app.js?v=3.5.1"></script>
+  <script type="module" src="/static/app.js?v=5.0"></script>
 </body>
 </html>

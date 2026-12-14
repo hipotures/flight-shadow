@@ -1271,15 +1271,31 @@ export class VrPanelRig {
         fmx += fmW + 10;
       }
 
-      const glossary = [
-        'Width / Glow : Trail thickness & luminance (independent of Map Brightness)',
-        'Auto Flow    : Switches Trajectories -> Streams -> Corridors by radius/days',
-      ];
-      let gy = 776;
-      for (const ln of glossary) {
-        drawText(c, ln, 28, gy, { size: 15, font: MONO, color: '#cbd5e1' });
-        gy += 26;
-      }
+      // M5 Live Sky & True-North Calibration quick controls in VR
+      const liveOn = Boolean(this.actions.isLiveSkyActive && this.actions.isLiveSkyActive());
+      const calArmed = Boolean(this.actions.isLiveCalibrationArmed && this.actions.isLiveCalibrationArmed());
+      drawText(c, 'LIVE SKY & TRUE-NORTH CALIBRATION (M5)', 28, 774, { size: 17, weight: 700, color: '#38bdf8' });
+      p.button(c, 28, 784, 210, 44, liveOn ? 'Live Sky: ON' : 'Live Sky: OFF', () => this.actions.toggleLiveSkyMode && this.actions.toggleLiveSkyMode(), {
+        active: liveOn,
+        accent: liveOn,
+        fontSize: 16,
+        hoverWidget: hov,
+      });
+      p.button(c, 250, 784, 260, 44, calArmed ? 'Aim Landmark + Trig!' : 'Calibrate True North', () => this.actions.armLiveCalibration && this.actions.armLiveCalibration(), {
+        warn: calArmed,
+        fontSize: 16,
+        hoverWidget: hov,
+      });
+      p.button(c, 522, 784, 168, 44, 'Yaw -0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(-0.5), {
+        mono: true,
+        fontSize: 16,
+        hoverWidget: hov,
+      });
+      p.button(c, 702, 784, 170, 44, 'Yaw +0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(0.5), {
+        mono: true,
+        fontSize: 16,
+        hoverWidget: hov,
+      });
 
       // Bottom action bar (includes XR Diagnostic Scene toggle to isolate Quest 3 head tracking)
       const diagOn = this.actions.getDiagnosticMode();
