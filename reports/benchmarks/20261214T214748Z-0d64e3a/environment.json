@@ -1,0 +1,924 @@
+{
+  "before": {
+    "captured_utc": "2026-12-14T21:47:48.496016+00:00",
+    "local_git_commit": "0d64e3a",
+    "local_git_dirty": false,
+    "os": "Linux 7.0.0-48-generic",
+    "python_version": "3.14.4",
+    "cpu": {
+      "cores": 4,
+      "model": "AMD Ryzen 9 7950X3D 16-Core Processor",
+      "arch": "x86_64"
+    },
+    "memory": {
+      "memtotal_gib": 15.61,
+      "memavailable_gib": 12.94
+    },
+    "storage": {
+      "path": "/home/user/flightshadow-data",
+      "total_gib": 97.87,
+      "avail_gib": 40.03,
+      "used_pct": 59.1
+    },
+    "server_health": {
+      "status": "ok",
+      "build_commit": "0d64e3a",
+      "build_dirty": false,
+      "clickhouse_version": "26.11.19.9"
+    },
+    "clickhouse": {
+      "version": "26.11.19.9",
+      "tables": [
+        {
+          "table": "track_points",
+          "rows": 680617968,
+          "bytes_on_disk": 9826727270,
+          "compressed_bytes": 8960999366,
+          "uncompressed_bytes": 55148357197,
+          "active_parts": 12,
+          "partitions": 1
+        },
+        {
+          "table": "flow_cells_hourly",
+          "rows": 103238935,
+          "bytes_on_disk": 4261061212,
+          "compressed_bytes": 4259979776,
+          "uncompressed_bytes": 16417943867,
+          "active_parts": 6,
+          "partitions": 1
+        },
+        {
+          "table": "flow_daily_r4",
+          "rows": 2733813,
+          "bytes_on_disk": 215149591,
+          "compressed_bytes": 215021098,
+          "uncompressed_bytes": 532294673,
+          "active_parts": 2,
+          "partitions": 1
+        },
+        {
+          "table": "flow_monthly_r4_snapshot",
+          "rows": 650033,
+          "bytes_on_disk": 87787495,
+          "compressed_bytes": 87736377,
+          "uncompressed_bytes": 199604843,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "aircraft_metadata",
+          "rows": 476476,
+          "bytes_on_disk": 14735751,
+          "compressed_bytes": 14640131,
+          "uncompressed_bytes": 53575943,
+          "active_parts": 4,
+          "partitions": 1
+        },
+        {
+          "table": "daily_coverage_by_source",
+          "rows": 13,
+          "bytes_on_disk": 7658573,
+          "compressed_bytes": 7654926,
+          "uncompressed_bytes": 7624641,
+          "active_parts": 2,
+          "partitions": 1
+        },
+        {
+          "table": "airports",
+          "rows": 86529,
+          "bytes_on_disk": 5759442,
+          "compressed_bytes": 5711556,
+          "uncompressed_bytes": 12890801,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "runways",
+          "rows": 49954,
+          "bytes_on_disk": 2108299,
+          "compressed_bytes": 2064520,
+          "uncompressed_bytes": 5533129,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "trajectory_investigations",
+          "rows": 3,
+          "bytes_on_disk": 22331,
+          "compressed_bytes": 3980,
+          "uncompressed_bytes": 1773,
+          "active_parts": 3,
+          "partitions": 1
+        },
+        {
+          "table": "import_manifests",
+          "rows": 15,
+          "bytes_on_disk": 6569,
+          "compressed_bytes": 2023,
+          "uncompressed_bytes": 4818,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "flow_monthly_manifests",
+          "rows": 1,
+          "bytes_on_disk": 1951,
+          "compressed_bytes": 281,
+          "uncompressed_bytes": 110,
+          "active_parts": 1,
+          "partitions": 1
+        }
+      ],
+      "projections": [
+        {
+          "table": "track_points",
+          "name": "prj_aircraft_offset",
+          "rows": 680617968,
+          "bytes_on_disk": 841389028,
+          "parts": 12
+        }
+      ],
+      "settings": {
+        "max_threads": "auto(4)",
+        "log_queries": "1",
+        "log_queries_min_query_duration_ms": "0",
+        "optimize_use_projections": "1"
+      },
+      "active_merges": 0,
+      "recent_merges_15m": {
+        "merges_15m": 2,
+        "merge_sec_15m": 2.67,
+        "merged_rows_15m": 2340281
+      },
+      "ingestion_active": false,
+      "completed_adsb_sources": 7,
+      "aggregate_storage": {
+        "tables": {
+          "flow_cells_hourly": {
+            "rows": 103238935,
+            "disk_mib": 4063.66,
+            "pct_of_track_points": 43.36,
+            "active_parts": 6
+          },
+          "flow_daily_r4": {
+            "rows": 2733813,
+            "disk_mib": 205.18,
+            "pct_of_track_points": 2.19,
+            "active_parts": 2
+          },
+          "flow_monthly_r4_snapshot": {
+            "rows": 650033,
+            "disk_mib": 83.72,
+            "pct_of_track_points": 0.89,
+            "active_parts": 1
+          },
+          "daily_coverage_by_source": {
+            "rows": 13,
+            "disk_mib": 7.3,
+            "pct_of_track_points": 0.08,
+            "active_parts": 2
+          },
+          "flow_monthly_manifests": {
+            "rows": 1,
+            "disk_mib": 0.0,
+            "pct_of_track_points": 0.0,
+            "active_parts": 1
+          }
+        },
+        "total_aggregate_mib": 4359.87,
+        "total_pct_of_track_points": 46.52
+      },
+      "write_amplification_24h": {
+        "new_parts": 2656,
+        "merges": 555,
+        "new_part_mib": 13272.01,
+        "merge_part_mib": 35063.02,
+        "merge_to_insert_ratio": 2.642
+      }
+    },
+    "geo_layer": {
+      "loaded": true,
+      "storage_mode": "on-demand-disk",
+      "disk_bytes": 146594424,
+      "regional_tiles": 5672,
+      "local_tiles": 56965,
+      "airport_tiles": 85419,
+      "total_features": 804195,
+      "sources": [
+        "natural_earth_50m/ne_50m_coastline.geojson (1429)",
+        "natural_earth_50m/ne_50m_admin_0_boundary_lines_land.geojson (393)",
+        "natural_earth_50m/ne_50m_rivers_lake_centerlines.geojson (895)",
+        "natural_earth_50m/ne_50m_lakes.geojson (412)",
+        "natural_earth_50m/ne_50m_urban_areas.geojson (2143)",
+        "natural_earth_10m/ne_10m_coastline.geojson (4133)",
+        "natural_earth_10m/ne_10m_admin_0_boundary_lines_land.geojson (7980)",
+        "natural_earth_10m/ne_10m_rivers_lake_centerlines.geojson (2442)",
+        "natural_earth_10m/ne_10m_lakes.geojson (1366)",
+        "natural_earth_10m/ne_10m_urban_areas.geojson (11878)",
+        "osm_global/aerodrome.tsv (local=23750, airport=23750)",
+        "osm_global/runway.tsv (66969)",
+        "osm_global/taxiway.tsv (296247)",
+        "osm_global/taxilane.tsv (20149)",
+        "osm_global/apron.tsv (49254)",
+        "osm_global/terminal.tsv (9944)",
+        "osm_global/hangar.tsv (77223)",
+        "osm_global/parking_position.tsv (132019)",
+        "osm_global/helipad.tsv (71819)"
+      ],
+      "attribution": [
+        "Natural Earth (Public Domain) \u2014 global 1:50m & 1:10m coastlines, international boundaries, major rivers, major lakes, simplified urban areas",
+        "OpenStreetMap contributors (ODbL 1.0) \u2014 global aerodrome boundaries, runways, taxiways, taxilanes, aprons, terminals, hangars, parking positions, helipads",
+        "OurAirports (Public Domain) \u2014 global airport reference points and primary runway geometry"
+      ],
+      "cache_entries": 0,
+      "cache_hits": 0,
+      "cache_misses": 0
+    },
+    "availability": {
+      "days": [
+        {
+          "day_utc": "2026-12-07",
+          "point_count": 95625221,
+          "aircraft_count": 63766,
+          "min_observed_at_ms": 1796601600000,
+          "max_observed_at_ms": 1796687999990
+        },
+        {
+          "day_utc": "2026-12-08",
+          "point_count": 100465781,
+          "aircraft_count": 73078,
+          "min_observed_at_ms": 1796688000000,
+          "max_observed_at_ms": 1796774399990
+        },
+        {
+          "day_utc": "2026-12-09",
+          "point_count": 99568807,
+          "aircraft_count": 72713,
+          "min_observed_at_ms": 1796774400000,
+          "max_observed_at_ms": 1796860799990
+        },
+        {
+          "day_utc": "2026-12-10",
+          "point_count": 100997836,
+          "aircraft_count": 70461,
+          "min_observed_at_ms": 1796860800000,
+          "max_observed_at_ms": 1796947199990
+        },
+        {
+          "day_utc": "2026-12-11",
+          "point_count": 105048030,
+          "aircraft_count": 74187,
+          "min_observed_at_ms": 1796947200000,
+          "max_observed_at_ms": 1797033599990
+        },
+        {
+          "day_utc": "2026-12-12",
+          "point_count": 91522054,
+          "aircraft_count": 65212,
+          "min_observed_at_ms": 1797033600000,
+          "max_observed_at_ms": 1797119999990
+        },
+        {
+          "day_utc": "2026-12-13",
+          "point_count": 87390239,
+          "aircraft_count": 57059,
+          "min_observed_at_ms": 1797120000000,
+          "max_observed_at_ms": 1797206399990
+        }
+      ],
+      "manifests": [
+        {
+          "import_id": "v2026.12.13-planes-readsb-prod-0",
+          "source_id": 2622034043,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.13-planes-readsb-prod-0",
+          "checksum_sha256": "4fe8923dfc8f5e7a7f3e85dad67c55669cbb4df052bf266da2aa166d655b0721",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 57059,
+          "points_parsed": 87681301,
+          "points_accepted": 87390232,
+          "points_rejected": 0,
+          "points_duplicate": 291069,
+          "min_observed_at": 1797120000000,
+          "max_observed_at": 1797206399990,
+          "started_at": 1797276869712,
+          "completed_at": 1797277116247,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.11-planes-readsb-prod-0",
+          "source_id": 2356534500,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.11-planes-readsb-prod-0",
+          "checksum_sha256": "a4ede544b4fd50016b197c50038a3d0bd494e3fac198195cfafea78531552a15",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 74187,
+          "points_parsed": 105373600,
+          "points_accepted": 105048032,
+          "points_rejected": 0,
+          "points_duplicate": 325568,
+          "min_observed_at": 1796947200000,
+          "max_observed_at": 1797033600000,
+          "started_at": 1797276532693,
+          "completed_at": 1797276827795,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.10-planes-readsb-prod-0",
+          "source_id": 1603723738,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.10-planes-readsb-prod-0",
+          "checksum_sha256": "1a0012fec8cfdbd2a7f1717fd0be89077f36763e7aea1c6ed82c12407e9e1ff8",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 70461,
+          "points_parsed": 101313600,
+          "points_accepted": 100997835,
+          "points_rejected": 0,
+          "points_duplicate": 315765,
+          "min_observed_at": 1796860800000,
+          "max_observed_at": 1796947200000,
+          "started_at": 1797276160286,
+          "completed_at": 1797276442289,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.09-planes-readsb-prod-0",
+          "source_id": 4018345981,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.09-planes-readsb-prod-0",
+          "checksum_sha256": "af66ec005da2cf0a4be32c172cc8e0de969ab7d757f2d7c641f249e8747b2365",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 72713,
+          "points_parsed": 99899580,
+          "points_accepted": 99568807,
+          "points_rejected": 0,
+          "points_duplicate": 330773,
+          "min_observed_at": 1796774400000,
+          "max_observed_at": 1796860800000,
+          "started_at": 1797275699335,
+          "completed_at": 1797275977745,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.08-planes-readsb-prod-0",
+          "source_id": 1775550229,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.08-planes-readsb-prod-0",
+          "checksum_sha256": "95faff83657b9218fcb4c733e21a3649e93386fa9aa58b7d708bcbe2a8872070",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 73078,
+          "points_parsed": 100810611,
+          "points_accepted": 100465775,
+          "points_rejected": 0,
+          "points_duplicate": 344836,
+          "min_observed_at": 1796688000000,
+          "max_observed_at": 1796774400000,
+          "started_at": 1797275295256,
+          "completed_at": 1797275587037,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.07-planes-readsb-prod-0",
+          "source_id": 1120148934,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.07-planes-readsb-prod-0",
+          "checksum_sha256": "c1ee2a6b8b5a5e293ede5fccefe724c7c2b3972b38ce9929734e47bb2b06cd54",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 63766,
+          "points_parsed": 95927634,
+          "points_accepted": 95625232,
+          "points_rejected": 0,
+          "points_duplicate": 302402,
+          "min_observed_at": 1796601600000,
+          "max_observed_at": 1796688000000,
+          "started_at": 1797274908679,
+          "completed_at": 1797275179059,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.12-planes-readsb-prod-0",
+          "source_id": 2506518743,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.12-planes-readsb-prod-0",
+          "checksum_sha256": "da780f4afeda5de3a53cd3e5c02c93dcd3a800f05ca49a464077ec9640eda929",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 65212,
+          "points_parsed": 91860185,
+          "points_accepted": 91522055,
+          "points_rejected": 0,
+          "points_duplicate": 338130,
+          "min_observed_at": 1797033600000,
+          "max_observed_at": 1797120000000,
+          "started_at": 1797255348961,
+          "completed_at": 1797255591353,
+          "error_message": null
+        },
+        {
+          "import_id": "ourairports-704814cba791",
+          "source_id": 3727683030,
+          "source_kind": "ourairports",
+          "source_url": "https://davidmegginson.github.io/ourairports-data/",
+          "checksum_sha256": "704814cba791c7c0ad475fd394e32a2d94bd9282550fcf046f97e0791a3a00c3",
+          "parser_version": "ourairports-csv-v1",
+          "status": "completed",
+          "files_processed": 2,
+          "points_parsed": 136483,
+          "points_accepted": 136483,
+          "points_rejected": 0,
+          "points_duplicate": 0,
+          "min_observed_at": null,
+          "max_observed_at": null,
+          "started_at": 1797255338626,
+          "completed_at": 1797255339075,
+          "error_message": null
+        }
+      ]
+    },
+    "git_commit": "0d64e3a",
+    "build_dirty": false,
+    "build_commit_source": "server:/health/ready",
+    "dataset_identity": {
+      "track_points_rows": 680617968,
+      "completed_adsb_sources": 7,
+      "available_days": [
+        "2026-12-07",
+        "2026-12-08",
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-12",
+        "2026-12-13"
+      ],
+      "sha256_short": "03bac1963013"
+    },
+    "benchmark_client_commit": "0d64e3a"
+  },
+  "after": {
+    "captured_utc": "2026-12-14T21:47:55.331088+00:00",
+    "local_git_commit": "0d64e3a",
+    "local_git_dirty": false,
+    "os": "Linux 7.0.0-48-generic",
+    "python_version": "3.14.4",
+    "cpu": {
+      "cores": 4,
+      "model": "AMD Ryzen 9 7950X3D 16-Core Processor",
+      "arch": "x86_64"
+    },
+    "memory": {
+      "memtotal_gib": 15.61,
+      "memavailable_gib": 12.19
+    },
+    "storage": {
+      "path": "/home/user/flightshadow-data",
+      "total_gib": 97.87,
+      "avail_gib": 40.03,
+      "used_pct": 59.1
+    },
+    "server_health": {
+      "status": "ok",
+      "build_commit": "0d64e3a",
+      "build_dirty": false,
+      "clickhouse_version": "26.11.19.9"
+    },
+    "clickhouse": {
+      "version": "26.11.19.9",
+      "tables": [
+        {
+          "table": "track_points",
+          "rows": 680617968,
+          "bytes_on_disk": 9826727270,
+          "compressed_bytes": 8960999366,
+          "uncompressed_bytes": 55148357197,
+          "active_parts": 12,
+          "partitions": 1
+        },
+        {
+          "table": "flow_cells_hourly",
+          "rows": 103238935,
+          "bytes_on_disk": 4261061212,
+          "compressed_bytes": 4259979776,
+          "uncompressed_bytes": 16417943867,
+          "active_parts": 6,
+          "partitions": 1
+        },
+        {
+          "table": "flow_daily_r4",
+          "rows": 2733813,
+          "bytes_on_disk": 215149591,
+          "compressed_bytes": 215021098,
+          "uncompressed_bytes": 532294673,
+          "active_parts": 2,
+          "partitions": 1
+        },
+        {
+          "table": "flow_monthly_r4_snapshot",
+          "rows": 650033,
+          "bytes_on_disk": 87787495,
+          "compressed_bytes": 87736377,
+          "uncompressed_bytes": 199604843,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "aircraft_metadata",
+          "rows": 476476,
+          "bytes_on_disk": 14735751,
+          "compressed_bytes": 14640131,
+          "uncompressed_bytes": 53575943,
+          "active_parts": 4,
+          "partitions": 1
+        },
+        {
+          "table": "daily_coverage_by_source",
+          "rows": 13,
+          "bytes_on_disk": 7658573,
+          "compressed_bytes": 7654926,
+          "uncompressed_bytes": 7624641,
+          "active_parts": 2,
+          "partitions": 1
+        },
+        {
+          "table": "airports",
+          "rows": 86529,
+          "bytes_on_disk": 5759442,
+          "compressed_bytes": 5711556,
+          "uncompressed_bytes": 12890801,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "runways",
+          "rows": 49954,
+          "bytes_on_disk": 2108299,
+          "compressed_bytes": 2064520,
+          "uncompressed_bytes": 5533129,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "trajectory_investigations",
+          "rows": 3,
+          "bytes_on_disk": 22331,
+          "compressed_bytes": 3980,
+          "uncompressed_bytes": 1773,
+          "active_parts": 3,
+          "partitions": 1
+        },
+        {
+          "table": "import_manifests",
+          "rows": 15,
+          "bytes_on_disk": 6569,
+          "compressed_bytes": 2023,
+          "uncompressed_bytes": 4818,
+          "active_parts": 1,
+          "partitions": 1
+        },
+        {
+          "table": "flow_monthly_manifests",
+          "rows": 1,
+          "bytes_on_disk": 1951,
+          "compressed_bytes": 281,
+          "uncompressed_bytes": 110,
+          "active_parts": 1,
+          "partitions": 1
+        }
+      ],
+      "projections": [
+        {
+          "table": "track_points",
+          "name": "prj_aircraft_offset",
+          "rows": 680617968,
+          "bytes_on_disk": 841389028,
+          "parts": 12
+        }
+      ],
+      "settings": {
+        "max_threads": "auto(4)",
+        "log_queries": "1",
+        "log_queries_min_query_duration_ms": "0",
+        "optimize_use_projections": "1"
+      },
+      "active_merges": 0,
+      "recent_merges_15m": {
+        "merges_15m": 2,
+        "merge_sec_15m": 2.67,
+        "merged_rows_15m": 2340281
+      },
+      "ingestion_active": false,
+      "completed_adsb_sources": 7,
+      "aggregate_storage": {
+        "tables": {
+          "flow_cells_hourly": {
+            "rows": 103238935,
+            "disk_mib": 4063.66,
+            "pct_of_track_points": 43.36,
+            "active_parts": 6
+          },
+          "flow_daily_r4": {
+            "rows": 2733813,
+            "disk_mib": 205.18,
+            "pct_of_track_points": 2.19,
+            "active_parts": 2
+          },
+          "flow_monthly_r4_snapshot": {
+            "rows": 650033,
+            "disk_mib": 83.72,
+            "pct_of_track_points": 0.89,
+            "active_parts": 1
+          },
+          "daily_coverage_by_source": {
+            "rows": 13,
+            "disk_mib": 7.3,
+            "pct_of_track_points": 0.08,
+            "active_parts": 2
+          },
+          "flow_monthly_manifests": {
+            "rows": 1,
+            "disk_mib": 0.0,
+            "pct_of_track_points": 0.0,
+            "active_parts": 1
+          }
+        },
+        "total_aggregate_mib": 4359.87,
+        "total_pct_of_track_points": 46.52
+      },
+      "write_amplification_24h": {
+        "new_parts": 2656,
+        "merges": 555,
+        "new_part_mib": 13272.01,
+        "merge_part_mib": 35063.02,
+        "merge_to_insert_ratio": 2.642
+      }
+    },
+    "geo_layer": {
+      "loaded": true,
+      "storage_mode": "on-demand-disk",
+      "disk_bytes": 146594424,
+      "regional_tiles": 5672,
+      "local_tiles": 56965,
+      "airport_tiles": 85419,
+      "total_features": 804195,
+      "sources": [
+        "natural_earth_50m/ne_50m_coastline.geojson (1429)",
+        "natural_earth_50m/ne_50m_admin_0_boundary_lines_land.geojson (393)",
+        "natural_earth_50m/ne_50m_rivers_lake_centerlines.geojson (895)",
+        "natural_earth_50m/ne_50m_lakes.geojson (412)",
+        "natural_earth_50m/ne_50m_urban_areas.geojson (2143)",
+        "natural_earth_10m/ne_10m_coastline.geojson (4133)",
+        "natural_earth_10m/ne_10m_admin_0_boundary_lines_land.geojson (7980)",
+        "natural_earth_10m/ne_10m_rivers_lake_centerlines.geojson (2442)",
+        "natural_earth_10m/ne_10m_lakes.geojson (1366)",
+        "natural_earth_10m/ne_10m_urban_areas.geojson (11878)",
+        "osm_global/aerodrome.tsv (local=23750, airport=23750)",
+        "osm_global/runway.tsv (66969)",
+        "osm_global/taxiway.tsv (296247)",
+        "osm_global/taxilane.tsv (20149)",
+        "osm_global/apron.tsv (49254)",
+        "osm_global/terminal.tsv (9944)",
+        "osm_global/hangar.tsv (77223)",
+        "osm_global/parking_position.tsv (132019)",
+        "osm_global/helipad.tsv (71819)"
+      ],
+      "attribution": [
+        "Natural Earth (Public Domain) \u2014 global 1:50m & 1:10m coastlines, international boundaries, major rivers, major lakes, simplified urban areas",
+        "OpenStreetMap contributors (ODbL 1.0) \u2014 global aerodrome boundaries, runways, taxiways, taxilanes, aprons, terminals, hangars, parking positions, helipads",
+        "OurAirports (Public Domain) \u2014 global airport reference points and primary runway geometry"
+      ],
+      "cache_entries": 3,
+      "cache_hits": 9,
+      "cache_misses": 3
+    },
+    "availability": {
+      "days": [
+        {
+          "day_utc": "2026-12-07",
+          "point_count": 95625221,
+          "aircraft_count": 63766,
+          "min_observed_at_ms": 1796601600000,
+          "max_observed_at_ms": 1796687999990
+        },
+        {
+          "day_utc": "2026-12-08",
+          "point_count": 100465781,
+          "aircraft_count": 73078,
+          "min_observed_at_ms": 1796688000000,
+          "max_observed_at_ms": 1796774399990
+        },
+        {
+          "day_utc": "2026-12-09",
+          "point_count": 99568807,
+          "aircraft_count": 72713,
+          "min_observed_at_ms": 1796774400000,
+          "max_observed_at_ms": 1796860799990
+        },
+        {
+          "day_utc": "2026-12-10",
+          "point_count": 100997836,
+          "aircraft_count": 70461,
+          "min_observed_at_ms": 1796860800000,
+          "max_observed_at_ms": 1796947199990
+        },
+        {
+          "day_utc": "2026-12-11",
+          "point_count": 105048030,
+          "aircraft_count": 74187,
+          "min_observed_at_ms": 1796947200000,
+          "max_observed_at_ms": 1797033599990
+        },
+        {
+          "day_utc": "2026-12-12",
+          "point_count": 91522054,
+          "aircraft_count": 65212,
+          "min_observed_at_ms": 1797033600000,
+          "max_observed_at_ms": 1797119999990
+        },
+        {
+          "day_utc": "2026-12-13",
+          "point_count": 87390239,
+          "aircraft_count": 57059,
+          "min_observed_at_ms": 1797120000000,
+          "max_observed_at_ms": 1797206399990
+        }
+      ],
+      "manifests": [
+        {
+          "import_id": "v2026.12.13-planes-readsb-prod-0",
+          "source_id": 2622034043,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.13-planes-readsb-prod-0",
+          "checksum_sha256": "4fe8923dfc8f5e7a7f3e85dad67c55669cbb4df052bf266da2aa166d655b0721",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 57059,
+          "points_parsed": 87681301,
+          "points_accepted": 87390232,
+          "points_rejected": 0,
+          "points_duplicate": 291069,
+          "min_observed_at": 1797120000000,
+          "max_observed_at": 1797206399990,
+          "started_at": 1797276869712,
+          "completed_at": 1797277116247,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.11-planes-readsb-prod-0",
+          "source_id": 2356534500,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.11-planes-readsb-prod-0",
+          "checksum_sha256": "a4ede544b4fd50016b197c50038a3d0bd494e3fac198195cfafea78531552a15",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 74187,
+          "points_parsed": 105373600,
+          "points_accepted": 105048032,
+          "points_rejected": 0,
+          "points_duplicate": 325568,
+          "min_observed_at": 1796947200000,
+          "max_observed_at": 1797033600000,
+          "started_at": 1797276532693,
+          "completed_at": 1797276827795,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.10-planes-readsb-prod-0",
+          "source_id": 1603723738,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.10-planes-readsb-prod-0",
+          "checksum_sha256": "1a0012fec8cfdbd2a7f1717fd0be89077f36763e7aea1c6ed82c12407e9e1ff8",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 70461,
+          "points_parsed": 101313600,
+          "points_accepted": 100997835,
+          "points_rejected": 0,
+          "points_duplicate": 315765,
+          "min_observed_at": 1796860800000,
+          "max_observed_at": 1796947200000,
+          "started_at": 1797276160286,
+          "completed_at": 1797276442289,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.09-planes-readsb-prod-0",
+          "source_id": 4018345981,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.09-planes-readsb-prod-0",
+          "checksum_sha256": "af66ec005da2cf0a4be32c172cc8e0de969ab7d757f2d7c641f249e8747b2365",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 72713,
+          "points_parsed": 99899580,
+          "points_accepted": 99568807,
+          "points_rejected": 0,
+          "points_duplicate": 330773,
+          "min_observed_at": 1796774400000,
+          "max_observed_at": 1796860800000,
+          "started_at": 1797275699335,
+          "completed_at": 1797275977745,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.08-planes-readsb-prod-0",
+          "source_id": 1775550229,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.08-planes-readsb-prod-0",
+          "checksum_sha256": "95faff83657b9218fcb4c733e21a3649e93386fa9aa58b7d708bcbe2a8872070",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 73078,
+          "points_parsed": 100810611,
+          "points_accepted": 100465775,
+          "points_rejected": 0,
+          "points_duplicate": 344836,
+          "min_observed_at": 1796688000000,
+          "max_observed_at": 1796774400000,
+          "started_at": 1797275295256,
+          "completed_at": 1797275587037,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.07-planes-readsb-prod-0",
+          "source_id": 1120148934,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.07-planes-readsb-prod-0",
+          "checksum_sha256": "c1ee2a6b8b5a5e293ede5fccefe724c7c2b3972b38ce9929734e47bb2b06cd54",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 63766,
+          "points_parsed": 95927634,
+          "points_accepted": 95625232,
+          "points_rejected": 0,
+          "points_duplicate": 302402,
+          "min_observed_at": 1796601600000,
+          "max_observed_at": 1796688000000,
+          "started_at": 1797274908679,
+          "completed_at": 1797275179059,
+          "error_message": null
+        },
+        {
+          "import_id": "v2026.12.12-planes-readsb-prod-0",
+          "source_id": 2506518743,
+          "source_kind": "adsb_trace_archive",
+          "source_url": "https://github.com/adsblol/globe_history_2026/releases/tag/v2026.12.12-planes-readsb-prod-0",
+          "checksum_sha256": "da780f4afeda5de3a53cd3e5c02c93dcd3a800f05ca49a464077ec9640eda929",
+          "parser_version": "readsb-trace-v1",
+          "status": "completed",
+          "files_processed": 65212,
+          "points_parsed": 91860185,
+          "points_accepted": 91522055,
+          "points_rejected": 0,
+          "points_duplicate": 338130,
+          "min_observed_at": 1797033600000,
+          "max_observed_at": 1797120000000,
+          "started_at": 1797255348961,
+          "completed_at": 1797255591353,
+          "error_message": null
+        },
+        {
+          "import_id": "ourairports-704814cba791",
+          "source_id": 3727683030,
+          "source_kind": "ourairports",
+          "source_url": "https://davidmegginson.github.io/ourairports-data/",
+          "checksum_sha256": "704814cba791c7c0ad475fd394e32a2d94bd9282550fcf046f97e0791a3a00c3",
+          "parser_version": "ourairports-csv-v1",
+          "status": "completed",
+          "files_processed": 2,
+          "points_parsed": 136483,
+          "points_accepted": 136483,
+          "points_rejected": 0,
+          "points_duplicate": 0,
+          "min_observed_at": null,
+          "max_observed_at": null,
+          "started_at": 1797255338626,
+          "completed_at": 1797255339075,
+          "error_message": null
+        }
+      ]
+    },
+    "git_commit": "0d64e3a",
+    "build_dirty": false,
+    "build_commit_source": "server:/health/ready",
+    "dataset_identity": {
+      "track_points_rows": 680617968,
+      "completed_adsb_sources": 7,
+      "available_days": [
+        "2026-12-07",
+        "2026-12-08",
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-12",
+        "2026-12-13"
+      ],
+      "sha256_short": "03bac1963013"
+    },
+    "benchmark_client_commit": "0d64e3a"
+  }
+}

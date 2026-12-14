@@ -23,8 +23,14 @@ python3 scripts/benchmark.py run --profile quick --flush-logs
 # Complete fixed-workload benchmark (all 8 global airports, radii 10-500 km, 15m-24h, M4 flow)
 python3 scripts/benchmark.py run --profile full --repetitions 2 --warmup 1 --flush-logs
 
-# Multi-day scaling workload (expands M4 flow windows to full available archive span)
-python3 scripts/benchmark.py run --profile scaling --repetitions 2 --warmup 1 --flush-logs
+# Separate 7-day / 14-day / 30-day scaling workloads
+python3 scripts/benchmark.py run --profile scaling-7d --repetitions 2 --warmup 1 --flush-logs --require-clean
+python3 scripts/benchmark.py run --profile scaling-14d --repetitions 2 --warmup 1 --flush-logs --require-clean
+python3 scripts/benchmark.py run --profile scaling-30d --repetitions 2 --warmup 1 --flush-logs --require-clean
+
+# Concurrent API + background rebuild or batch import contention (isolated scratch tables)
+python3 scripts/benchmark.py run --profile concurrent-rebuild --concurrency 4 --repetitions 1 --warmup 0 --flush-logs --require-clean
+python3 scripts/benchmark.py run --profile concurrent-import --concurrency 4 --repetitions 1 --warmup 0 --flush-logs --require-clean
 
 # Concurrent mixed user replay (4 simulated users)
 python3 scripts/benchmark.py run --profile mixed --concurrency 4 --repetitions 2 --flush-logs
@@ -105,4 +111,11 @@ Preserved strictly as a historical observational snapshot (not directly comparab
 - **Scaling (`reports/benchmarks/20261214T200805Z-39916ac`)**: `114` HTTP requests (`0` errors), `120/120` ClickHouse queries correlated (`0` missing). HTTP `p50 = 12.13 ms`, `p95 = 308.67 ms` including full 7-day `EPKK/EGLL/KJFK` M4 flow queries.
 - **Direct ClickHouse filtering:** Every benchmark request propagates `X-Benchmark-Run` and `X-Benchmark-Scenario` into `system.query_log.log_comment` (`benchmark_run` and `benchmark_scenario`), queryable directly via [scripts/sql/06_benchmark_run_queries.sql](../scripts/sql/06_benchmark_run_queries.sql).
 
-Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_benchmark.py -v` (`6/6` passing).
+- **M4.1 Controlled Reports (Dec 14, 2026 — 680.6M Rows, Clean Build `0d64e3a`, Schema `1.1`):**
+  - **Fixed Full (`reports/benchmarks/20261214T214748Z-0d64e3a`):** `114` requests (`0` errors), `120/120` ClickHouse queries correlated (`0` missing). HTTP `p50 = 12.36 ms`, `p95 = 105.84 ms` (`m4_flow_analysis` p95 `-61.8%` vs `39916ac`).
+  - **Scaling 7d (`reports/benchmarks/20261214T214755Z-0d64e3a`):** `124` requests (`0` errors), `130/130` CH queries correlated. Uncached flow `p50 = 93.66 ms` vs cached `p50 = 22.36 ms`; `X-Flow-Aggregation-Level` recorded per request (`flow_daily_r4`, `flow_cells_hourly`, `track_points`).
+  - **Concurrent Rebuild (`reports/benchmarks/20261214T214812Z-0d64e3a`):** `4` concurrent clients + 2-thread `flow_daily_r4` rebuild, `0` errors, HTTP `p50 = 29.13 ms`, `p95 = 327.89 ms`.
+  - **Concurrent Import (`reports/benchmarks/20261214T214816Z-0d64e3a`):** `4` concurrent clients + 500k-row batch inserts, `0` errors, HTTP `p50 = 35.58 ms`, `p95 = 359.99 ms`.
+- **Identity & Provenance:** Every schema `1.1` bundle records `server_build_commit`, `benchmark_client_commit`, `workload_identity`, `dataset_identity`, `aggregate_storage`, `write_amplification_24h`, `by_aggregation_level`, and `by_cache_mode`.
+
+Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_benchmark.py -v` (`7/7` passing).

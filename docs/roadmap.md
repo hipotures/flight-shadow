@@ -107,6 +107,18 @@ See [m4-multiresolution-flow.md](m4-multiresolution-flow.md), [clickhouse-observ
 - [x] Delivered standalone automated workload replay & regression CLI (`scripts/benchmark.py` with `run`, `compare`, `history`, unit tests, and initial `fixed`/`scaling` reports under `reports/benchmarks/`).
 - [ ] Evaluate 1-month expansion only after reviewing SSD capacity and 7-day operational results.
 
+## M4.1 — Production ClickHouse Optimizations (Implemented; Physical Quest 3 Acceptance Pending)
+
+See [m4.1-clickhouse-optimizations.md](m4.1-clickhouse-optimizations.md), [clickhouse-observability.md](clickhouse-observability.md) (Section 8), and [performance-benchmarking.md](performance-benchmarking.md).
+
+- [x] Deployed `flow_daily_r4` (`205.2 MiB` for 7 days, `31.91 s` backfill) with hybrid `flow_daily_r4+flow_cells_hourly` partial-day routing and `X-Flow-Aggregation-Level` response headers.
+- [x] Moved exact Haversine filtering, pre-cap window totals, and deterministic top-K ranking (`crossing_count DESC, h3_cell ASC, alt_band ASC, dir_bin ASC`) into ClickHouse SQL with explicit `limit_hit` disclosure (`m4_flow_analysis` HTTP p95 `-61.8%`, `flow_field_bin` CH p95 `-64.3%`).
+- [x] Upgraded `h3_cells_covering_radius` with zero-false-negative circumradius pruning (`-35.6%` candidate cells at 500 km R4) and switched `segment_observations` to aircraft-grouped move-based segmentation.
+- [x] Added observation-time bounds (`import_manifests`) and dedicated 2-thread / 500 MiB spill rebuild profiles for background aggregate and coverage rebuilds.
+- [x] Integrated archive-revision-tagged ClickHouse query caching (`use_query_cache = 1`, `?cache=0` bypass) with safe `SYSTEM DROP QUERY CACHE` invalidation on dataset mutations.
+- [x] Implemented monthly approved-source snapshot architecture (`flow_monthly_r4_snapshot`, `flow_monthly_manifests`, `fs-ingest publish-monthly-flow --month YYYY-MM`).
+- [x] Extended `scripts/benchmark.py` (schema `1.1`) with `scaling-7d`/`14d`/`30d`, `concurrent-rebuild`, `concurrent-import`, first-execution vs cached separation, aggregation-level tracking, storage/write-amplification snapshots, and full provenance identities.
+
 ## M5 — Live Sky & Georeferenced Mixed Reality (Planned)
 
 See [live-sky.md](live-sky.md) for the full design specification.

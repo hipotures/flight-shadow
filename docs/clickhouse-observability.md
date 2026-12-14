@@ -269,3 +269,15 @@ Isolated `1.59M`-row ingestion benchmark:
 ### E. Automated Regression Suite
 
 See [performance-benchmarking.md](performance-benchmarking.md) for the standalone `python3 scripts/benchmark.py` (`run`, `compare`, `history`) CLI and persistent versioned benchmark reports under `reports/benchmarks/`.
+
+---
+
+## 8. M4.1 Production ClickHouse Optimizations (`0d64e3a`)
+
+See [m4.1-clickhouse-optimizations.md](m4.1-clickhouse-optimizations.md) for full architecture details, storage overhead, equivalence verification, and controlled before/after benchmarks:
+
+- **`flow_daily_r4` + hybrid temporal routing:** `205.2 MiB` on disk for 7 global UTC days (`2.2%` of `track_points`), built in `31.91 s` with the 2-thread / 500 MiB spill rebuild profile. Drops `flow_field_bin` ClickHouse p95 by **-64.3%** (`237.75 ms` → `84.95 ms`) and peak memory by **-36.9%** (`53.31 MiB` → `33.65 MiB`).
+- **SQL-side deterministic top-K + pre-cap window totals:** Moves exact Haversine filtering, altitude filtering, and `ORDER BY crossing_count DESC, h3_cell ASC, alt_band ASC, dir_bin ASC LIMIT max_cells + 1` into ClickHouse while disclosing `limit_hit` and exact pre-cap totals.
+- **Query cache + safe invalidation:** Archive-revision-tagged `use_query_cache = 1` with `SYSTEM DROP QUERY CACHE` on imports, deletions, and aggregate rebuilds (`?cache=0` bypass for first-execution benchmarks); cuts cached flow p50 by **4.2×** (`93.66 ms` → `22.36 ms`).
+- **Monthly approved-source snapshots (`flow_monthly_r4_snapshot` + `flow_monthly_manifests`):** `83.7 MiB` for `2026-12` (`650,033` rows, published in `4.17 s`), excluding failed/running sources and never exposed as arbitrary partial-month windows.
+- **Observation-time bounds on source rebuilds:** Both `rebuild_flow_cells_for_source_with_profile` and `rebuild_daily_coverage_for_source` prune partitions/granules using `import_manifests` min/max observed timestamps.
