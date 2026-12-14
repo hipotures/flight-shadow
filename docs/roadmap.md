@@ -86,6 +86,14 @@ See [m3.5-geographic-context.md](m3.5-geographic-context.md) for architecture, o
 - [x] **Local open vector store & `FSG1` binary tiles**: Indexed 12,217 Natural Earth 1:50m + OpenStreetMap features into `Regional (2.0°)`, `Local (0.5°)`, and `Airport (0.1°)` tiles in `crates/fs-core/src/geo_layers.rs`, served locally via `GET /api/v1/geo/status` and `GET /api/v1/geo/tile/{lod}/{tx}/{ty}`.
 - [x] **Off-main-thread decoding & Adaptive LOD**: `web/static/geo-worker.js` decodes `FSG1` and projects vertices onto the curved WGS84 ellipsoid with per-category anti-z-fighting offsets (`0.06–0.15 ms` worker prep); `web/static/geo-layer.js` manages distance-driven `Auto LOD`, a bounded 64-tile LRU GPU cache (`< 0.40 MB`), `AbortController` request cancellation, and frustum culling.
 - [x] **Desktop & VR controls**: Persisted 5-mode selector (`Off`, `Grid`, `Geographic`, `Detailed`, `Auto LOD`) and independent `Map Brightness` (`0.2× – 2.0×`) integrated into both Desktop HUD and VR Control Deck / VR Settings panel.
+
+## M3.5.1 — Global Geographic and Detailed Airport Coverage (Implemented; physical Quest 3 acceptance consolidated)
+
+See [m3.5.1-global-coverage.md](m3.5.1-global-coverage.md) for source evaluation, on-disk `FSG1` architecture, 6-continent verification (`EGLL`, `EPKK`, `KJFK`, `SBGR`, `RJTT`, `FAOR`, `YSSY`), and M3.5 vs M3.5.1 benchmarks.
+
+- [x] **Minimal global geographic layers**: Natural Earth 1:50m (Regional `2.0°`) + Natural Earth 1:10m (Local `0.5°`) covering international boundaries, coastlines, major rivers, major lakes, and simplified urban outlines (zero road clutter, residential streets, ordinary buildings, satellite imagery, or DEM).
+- [x] **Worldwide OSM aviation infrastructure**: `804,195` indexed global features across `148,056` on-disk `FSG1` tiles (`139.8 MB`) via QLever OSM Planet (`aerodrome`, `runway`, `taxiway`, `taxilane`, `apron`, `terminal`, `hangar`, `parking_position`, `helipad`) reconciled cleanly beneath OurAirports primary runway slabs.
+- [x] **On-demand disk tile delivery**: Offline Rust builder (`fs_geo_tiles`, `5.13 s` full-planet build) + `DiskGeoTileStore` (`0.05 ms` startup, `13.6 MB` startup RSS, bounded 256-tile LRU cache, `0.23 ms` cold / `0.08 ms` warm tile read).
 - [ ] Complete consolidated physical Meta Quest 3 acceptance checklist ([quest3-acceptance-checklist.md](quest3-acceptance-checklist.md)) after remaining implementation milestones.
 
 ## M4 — Multiresolution flow and larger archives

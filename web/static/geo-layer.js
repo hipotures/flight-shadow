@@ -118,7 +118,7 @@ export class GeoLayerManager {
   _getWorker() {
     if (this.worker || typeof Worker === 'undefined') return this.worker;
     try {
-      this.worker = new Worker('/static/geo-worker.js?v=3.5', { type: 'module' });
+      this.worker = new Worker('/static/geo-worker.js?v=3.5.1', { type: 'module' });
       this.worker.onmessage = (ev) => {
         const msg = ev.data;
         const entry = this.workerPending.get(msg.reqId);

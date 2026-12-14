@@ -5,11 +5,13 @@
 //! airport infrastructure (taxiways, aprons, terminals, hangars, service roads).
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -26,6 +28,14 @@ impl GeoLod {
             "local" | "1" => Some(Self::Local),
             "airport" | "2" => Some(Self::Airport),
             _ => None,
+        }
+    }
+
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Regional => "regional",
+            Self::Local => "local",
+            Self::Airport => "airport",
         }
     }
 
@@ -64,6 +74,9 @@ pub enum GeoCategory {
     Hangar = 10,
     ServiceRoad = 11,
     CityPoint = 12,
+    ParkingPosition = 13,
+    Helipad = 14,
+    OsmRunway = 15,
 }
 
 #[repr(u8)]
@@ -82,15 +95,23 @@ pub struct GeoFeature {
     pub points: Vec<(i32, i32)>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeoStoreSummary {
     pub loaded: bool,
+    #[serde(default = "default_storage_mode")]
+    pub storage_mode: String,
+    #[serde(default)]
+    pub disk_bytes: u64,
     pub regional_tiles: usize,
     pub local_tiles: usize,
     pub airport_tiles: usize,
     pub total_features: usize,
     pub sources: Vec<String>,
     pub attribution: Vec<String>,
+}
+
+fn default_storage_mode() -> String {
+    "in-memory".to_string()
 }
 
 /// In-memory spatially tiled geographic vector store.
@@ -111,17 +132,190 @@ impl GeoTileStore {
     pub fn summary(&self) -> GeoStoreSummary {
         GeoStoreSummary {
             loaded: self.total_features > 0,
+            storage_mode: "in-memory".to_string(),
+            disk_bytes: 0,
             regional_tiles: self.regional.len(),
             local_tiles: self.local.len(),
             airport_tiles: self.airport.len(),
             total_features: self.total_features,
             sources: self.sources.clone(),
-            attribution: vec![
-                "Natural Earth (Public Domain) — global coastlines, borders, rivers, lakes, urban areas, cities".to_string(),
-                "OpenStreetMap contributors (ODbL 1.0) — local roads, waterways, airport taxiways, aprons, terminals, hangars".to_string(),
-                "OurAirports (Public Domain) — airport reference points and runway geometry".to_string(),
-            ],
+            attribution: default_attribution(),
         }
+    }
+
+    pub fn add_source_note(&mut self, note: String) {
+        self.sources.push(note);
+    }
+
+    /// Stream a QLever/OSM WKT TSV file (`?wkt` header + one WKT geometry per line)
+    /// and insert simplified features into the specified LOD.
+    pub fn load_wkt_tsv(
+        &mut self,
+        path: &Path,
+        category: GeoCategory,
+        lod: GeoLod,
+        include_points: bool,
+    ) -> Result<usize> {
+        let file = File::open(path).with_context(|| format!("open WKT TSV {}", path.display()))?;
+        let reader = BufReader::with_capacity(256 * 1024, file);
+        let tol = lod.simplify_tol_deg();
+        let mut added = 0usize;
+
+        for (idx, line_res) in reader.lines().enumerate() {
+            let line = line_res?;
+            if idx == 0 && line.starts_with('?') {
+                continue;
+            }
+            let trimmed = line.trim().trim_matches('"');
+            if trimmed.is_empty() {
+                continue;
+            }
+            added += self.ingest_wkt_str(trimmed, category, lod, tol, include_points);
+        }
+        Ok(added)
+    }
+
+    pub fn ingest_wkt_str(
+        &mut self,
+        wkt: &str,
+        category: GeoCategory,
+        lod: GeoLod,
+        tol: f64,
+        include_points: bool,
+    ) -> usize {
+        let mut s = wkt.trim();
+        // Strip optional SRID=4326; or <http://...> prefix
+        if let Some(semi) = s.find(';') {
+            s = s[semi + 1..].trim();
+        }
+        if let Some(gt) = s.rfind('>') {
+            if s.starts_with('<') {
+                s = s[gt + 1..].trim();
+            }
+        }
+        let upper_prefix: String = s.chars().take(18).collect::<String>().to_ascii_uppercase();
+        let mut added = 0usize;
+
+        if upper_prefix.starts_with("POINT") {
+            if !include_points {
+                return 0;
+            }
+            if let Some(inner) = extract_paren_body(s) {
+                let pts = parse_wkt_coord_seq(inner);
+                if let Some(&(lat, lon)) = pts.first() {
+                    self.insert_feature(
+                        lod,
+                        GeoFeature {
+                            category,
+                            kind: GeoGeomKind::Point,
+                            points: vec![(to_e6(lat), to_e6(lon))],
+                        },
+                    );
+                    added += 1;
+                }
+            }
+        } else if upper_prefix.starts_with("LINESTRING") {
+            if let Some(inner) = extract_paren_body(s) {
+                let pts = parse_wkt_coord_seq(inner);
+                added += self.insert_simplified_seq(&pts, category, GeoGeomKind::Polyline, lod, tol);
+            }
+        } else if upper_prefix.starts_with("MULTILINESTRING") {
+            if let Some(inner) = extract_paren_body(s) {
+                for seg in split_top_level_groups(inner) {
+                    let pts = parse_wkt_coord_seq(seg);
+                    added += self.insert_simplified_seq(&pts, category, GeoGeomKind::Polyline, lod, tol);
+                }
+            }
+        } else if upper_prefix.starts_with("POLYGON") {
+            if let Some(inner) = extract_paren_body(s) {
+                // Only outer ring (first group) to keep outlines clean and minimal
+                if let Some(outer) = split_top_level_groups(inner).into_iter().next() {
+                    let pts = parse_wkt_coord_seq(outer);
+                    added += self.insert_simplified_seq(&pts, category, GeoGeomKind::ClosedRing, lod, tol);
+                }
+            }
+        } else if upper_prefix.starts_with("MULTIPOLYGON") {
+            if let Some(inner) = extract_paren_body(s) {
+                for poly in split_top_level_groups(inner) {
+                    if let Some(outer) = split_top_level_groups(poly).into_iter().next() {
+                        let pts = parse_wkt_coord_seq(outer);
+                        added += self.insert_simplified_seq(&pts, category, GeoGeomKind::ClosedRing, lod, tol);
+                    }
+                }
+            }
+        }
+        added
+    }
+
+    fn insert_simplified_seq(
+        &mut self,
+        pts: &[(f64, f64)],
+        category: GeoCategory,
+        kind: GeoGeomKind,
+        lod: GeoLod,
+        tol: f64,
+    ) -> usize {
+        if pts.len() < 2 {
+            return 0;
+        }
+        let simp = simplify_dp(pts, tol);
+        if simp.len() < 2 {
+            return 0;
+        }
+        let e6_pts: Vec<(i32, i32)> = simp.into_iter().map(|(la, lo)| (to_e6(la), to_e6(lo))).collect();
+        self.insert_feature(
+            lod,
+            GeoFeature {
+                category,
+                kind,
+                points: e6_pts,
+            },
+        );
+        1
+    }
+
+    /// Persist all indexed tiles to disk as `{out_dir}/{lod}/{tx}/{ty}.fsg1` + `manifest.json`.
+    pub fn write_disk_tiles(&self, out_dir: &Path) -> Result<GeoStoreSummary> {
+        fs::create_dir_all(out_dir)
+            .with_context(|| format!("create geo tile output dir {}", out_dir.display()))?;
+        let mut total_bytes: u64 = 0;
+
+        for (lod, map) in [
+            (GeoLod::Regional, &self.regional),
+            (GeoLod::Local, &self.local),
+            (GeoLod::Airport, &self.airport),
+        ] {
+            let lod_dir = out_dir.join(lod.dir_name());
+            fs::create_dir_all(&lod_dir)?;
+            for (&(tx, ty), feats) in map {
+                if feats.is_empty() {
+                    continue;
+                }
+                let tx_dir = lod_dir.join(tx.to_string());
+                fs::create_dir_all(&tx_dir)?;
+                let tile_path = tx_dir.join(format!("{ty}.fsg1"));
+                let bin = encode_features_fsg1(lod, feats);
+                total_bytes += bin.len() as u64;
+                fs::write(&tile_path, &bin)
+                    .with_context(|| format!("write tile {}", tile_path.display()))?;
+            }
+        }
+
+        let summary = GeoStoreSummary {
+            loaded: self.total_features > 0,
+            storage_mode: "on-demand-disk".to_string(),
+            disk_bytes: total_bytes,
+            regional_tiles: self.regional.len(),
+            local_tiles: self.local.len(),
+            airport_tiles: self.airport.len(),
+            total_features: self.total_features,
+            sources: self.sources.clone(),
+            attribution: default_attribution(),
+        };
+        let manifest_path = out_dir.join("manifest.json");
+        fs::write(&manifest_path, serde_json::to_string_pretty(&summary)?)
+            .with_context(|| format!("write manifest {}", manifest_path.display()))?;
+        Ok(summary)
     }
 
     pub fn load_directory(&mut self, root: &Path) -> Result<()> {
@@ -353,7 +547,65 @@ impl GeoTileStore {
         let ty0 = ((min_lat + 90.0) / step).floor() as i32;
         let ty1 = ((max_lat + 90.0) / step).floor() as i32;
 
-        // Guard against huge antimeridian-wrapping spans
+        // Split long polylines/rings that span many tiles into overlapping 48-point chunks
+        // so continental coastlines & rivers stay 100% intact without duplicating full continents into every tile.
+        if (tx1 - tx0) > 12 || (ty1 - ty0) > 12 {
+            if feat.points.len() > 48 {
+                let mut pts = feat.points.clone();
+                if feat.kind == GeoGeomKind::ClosedRing && pts.first() != pts.last() {
+                    pts.push(pts[0]);
+                }
+                let mut idx = 0usize;
+                while idx + 1 < pts.len() {
+                    let end = (idx + 48).min(pts.len());
+                    let chunk = pts[idx..end].to_vec();
+                    if chunk.len() >= 2 {
+                        self.insert_feature_single(
+                            lod,
+                            GeoFeature {
+                                category: feat.category,
+                                kind: GeoGeomKind::Polyline,
+                                points: chunk,
+                            },
+                        );
+                    }
+                    if end == pts.len() {
+                        break;
+                    }
+                    idx = end - 1;
+                }
+                self.total_features += 1;
+                return;
+            }
+        }
+
+        self.insert_feature_single(lod, feat);
+        self.total_features += 1;
+    }
+
+    fn insert_feature_single(&mut self, lod: GeoLod, feat: GeoFeature) {
+        if feat.points.is_empty() {
+            return;
+        }
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        let mut min_lon = f64::INFINITY;
+        let mut max_lon = f64::NEG_INFINITY;
+        for &(la, lo) in &feat.points {
+            let lat = la as f64 * 1e-6;
+            let lon = lo as f64 * 1e-6;
+            if lat < min_lat { min_lat = lat; }
+            if lat > max_lat { max_lat = lat; }
+            if lon < min_lon { min_lon = lon; }
+            if lon > max_lon { max_lon = lon; }
+        }
+        let step = lod.tile_deg();
+        let tx0 = ((min_lon + 180.0) / step).floor() as i32;
+        let tx1 = ((max_lon + 180.0) / step).floor() as i32;
+        let ty0 = ((min_lat + 90.0) / step).floor() as i32;
+        let ty1 = ((max_lat + 90.0) / step).floor() as i32;
+
+        // Guard against antimeridian-wrapping edges spanning > 40 tiles
         if (tx1 - tx0) > 40 || (ty1 - ty0) > 40 {
             return;
         }
@@ -368,7 +620,6 @@ impl GeoTileStore {
                 map.entry((tx, ty)).or_default().push(feat.clone());
             }
         }
-        self.total_features += 1;
     }
 
     /// Encode a single spatial tile into compact binary `FSG1` format.
@@ -378,31 +629,233 @@ impl GeoTileStore {
             GeoLod::Local => &self.local,
             GeoLod::Airport => &self.airport,
         };
-        let empty = Vec::new();
-        let feats = map.get(&(tx, ty)).unwrap_or(&empty);
-        let total_pts: usize = feats.iter().map(|f| f.points.len()).sum();
-
-        let mut buf = Vec::with_capacity(16 + feats.len() * 8 + total_pts * 8);
-        buf.extend_from_slice(b"FSG1");
-        buf.push(lod as u8);
-        buf.extend_from_slice(&[0u8; 3]);
-        buf.extend_from_slice(&(feats.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&(total_pts as u32).to_le_bytes());
-
-        for f in feats {
-            buf.push(f.category as u8);
-            buf.push(f.kind as u8);
-            buf.extend_from_slice(&0u16.to_le_bytes());
-            buf.extend_from_slice(&(f.points.len() as u32).to_le_bytes());
+        match map.get(&(tx, ty)) {
+            Some(feats) if !feats.is_empty() => encode_features_fsg1(lod, feats),
+            _ => encode_empty_fsg1(lod),
         }
-        for f in feats {
-            for &(lat_e6, lon_e6) in &f.points {
-                buf.extend_from_slice(&lat_e6.to_le_bytes());
-                buf.extend_from_slice(&lon_e6.to_le_bytes());
+    }
+}
+
+pub fn default_attribution() -> Vec<String> {
+    vec![
+        "Natural Earth (Public Domain) — global 1:50m & 1:10m coastlines, international boundaries, major rivers, major lakes, simplified urban areas".to_string(),
+        "OpenStreetMap contributors (ODbL 1.0) — global aerodrome boundaries, runways, taxiways, taxilanes, aprons, terminals, hangars, parking positions, helipads".to_string(),
+        "OurAirports (Public Domain) — global airport reference points and primary runway geometry".to_string(),
+    ]
+}
+
+pub fn encode_empty_fsg1(lod: GeoLod) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(16);
+    buf.extend_from_slice(b"FSG1");
+    buf.push(lod as u8);
+    buf.extend_from_slice(&[0u8; 3]);
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf
+}
+
+pub fn encode_features_fsg1(lod: GeoLod, feats: &[GeoFeature]) -> Vec<u8> {
+    let total_pts: usize = feats.iter().map(|f| f.points.len()).sum();
+    let mut buf = Vec::with_capacity(16 + feats.len() * 8 + total_pts * 8);
+    buf.extend_from_slice(b"FSG1");
+    buf.push(lod as u8);
+    buf.extend_from_slice(&[0u8; 3]);
+    buf.extend_from_slice(&(feats.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&(total_pts as u32).to_le_bytes());
+
+    for f in feats {
+        buf.push(f.category as u8);
+        buf.push(f.kind as u8);
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&(f.points.len() as u32).to_le_bytes());
+    }
+    for f in feats {
+        for &(lat_e6, lon_e6) in &f.points {
+            buf.extend_from_slice(&lat_e6.to_le_bytes());
+            buf.extend_from_slice(&lon_e6.to_le_bytes());
+        }
+    }
+    buf
+}
+
+/// On-demand disk-backed `FSG1` tile reader with a bounded in-memory LRU cache.
+/// Loads ONLY `manifest.json` at server startup (~0 MB RAM, < 1 ms).
+pub struct DiskGeoTileStore {
+    root: PathBuf,
+    summary: GeoStoreSummary,
+    max_cache_entries: usize,
+    cache: Mutex<DiskTileLru>,
+}
+
+#[derive(Default)]
+struct DiskTileLru {
+    tick: u64,
+    map: HashMap<(GeoLod, i32, i32), (u64, Vec<u8>)>,
+    hits: u64,
+    misses: u64,
+}
+
+impl DiskGeoTileStore {
+    pub fn open(root: &Path, max_cache_entries: usize) -> Result<Self> {
+        let manifest_path = root.join("manifest.json");
+        let raw = fs::read_to_string(&manifest_path)
+            .with_context(|| format!("read geo tile manifest {}", manifest_path.display()))?;
+        let summary: GeoStoreSummary =
+            serde_json::from_str(&raw).context("parse geo tile manifest.json")?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            summary,
+            max_cache_entries: max_cache_entries.max(16),
+            cache: Mutex::new(DiskTileLru::default()),
+        })
+    }
+
+    pub fn summary(&self) -> GeoStoreSummary {
+        self.summary.clone()
+    }
+
+    pub fn cache_stats(&self) -> (usize, u64, u64) {
+        let guard = self.cache.lock().unwrap();
+        (guard.map.len(), guard.hits, guard.misses)
+    }
+
+    /// Read a single `FSG1` tile from the bounded LRU cache or on demand from disk.
+    pub fn read_tile_fsg1(&self, lod: GeoLod, tx: i32, ty: i32) -> Vec<u8> {
+        let key = (lod, tx, ty);
+        {
+            let mut guard = self.cache.lock().unwrap();
+            guard.tick += 1;
+            let now = guard.tick;
+            if let Some((last_used, bytes)) = guard.map.get_mut(&key) {
+                *last_used = now;
+                let out = bytes.clone();
+                guard.hits += 1;
+                return out;
+            }
+            guard.misses += 1;
+        }
+
+        let tile_path = self
+            .root
+            .join(lod.dir_name())
+            .join(tx.to_string())
+            .join(format!("{ty}.fsg1"));
+
+        let bytes = match fs::read(&tile_path) {
+            Ok(b) if b.len() >= 16 && &b[0..4] == b"FSG1" => b,
+            _ => encode_empty_fsg1(lod),
+        };
+
+        let mut guard = self.cache.lock().unwrap();
+        guard.tick += 1;
+        let now = guard.tick;
+        if guard.map.len() >= self.max_cache_entries {
+            if let Some(oldest_key) = guard
+                .map
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| *k)
+            {
+                guard.map.remove(&oldest_key);
             }
         }
-        buf
+        guard.map.insert(key, (now, bytes.clone()));
+        bytes
     }
+}
+
+/// Unified tile provider used by `fs-server`: prefers on-demand disk-backed `FSG1` tiles
+/// (`manifest.json` only at startup, ~0 MB RAM), with automatic fallback to in-memory loading.
+pub enum GeoTileProvider {
+    Disk(DiskGeoTileStore),
+    Memory(GeoTileStore),
+}
+
+impl GeoTileProvider {
+    pub fn open_auto(dir: &Path, max_cache_entries: usize) -> Result<Self> {
+        if dir.join("manifest.json").is_file() {
+            Ok(Self::Disk(DiskGeoTileStore::open(dir, max_cache_entries)?))
+        } else {
+            let mut mem = GeoTileStore::new();
+            if dir.is_dir() {
+                mem.load_directory(dir)?;
+            }
+            Ok(Self::Memory(mem))
+        }
+    }
+
+    pub fn summary(&self) -> GeoStoreSummary {
+        match self {
+            Self::Disk(d) => d.summary(),
+            Self::Memory(m) => m.summary(),
+        }
+    }
+
+    pub fn cache_stats(&self) -> (usize, u64, u64) {
+        match self {
+            Self::Disk(d) => d.cache_stats(),
+            Self::Memory(_) => (0, 0, 0),
+        }
+    }
+
+    pub fn get_tile_fsg1(&self, lod: GeoLod, tx: i32, ty: i32) -> Vec<u8> {
+        match self {
+            Self::Disk(d) => d.read_tile_fsg1(lod, tx, ty),
+            Self::Memory(m) => m.encode_tile_fsg1(lod, tx, ty),
+        }
+    }
+}
+
+fn extract_paren_body(s: &str) -> Option<&str> {
+    let start = s.find('(')?;
+    let end = s.rfind(')')?;
+    if end > start {
+        Some(&s[start + 1..end])
+    } else {
+        None
+    }
+}
+
+fn split_top_level_groups(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = None;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => {
+                if depth == 0 {
+                    start = Some(i + 1);
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(st) = start {
+                        out.push(&s[st..i]);
+                    }
+                    start = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_wkt_coord_seq(s: &str) -> Vec<(f64, f64)> {
+    let mut pts = Vec::new();
+    for pair in s.split(',') {
+        let mut it = pair.split_whitespace();
+        let Some(lon_s) = it.next() else { continue };
+        let Some(lat_s) = it.next() else { continue };
+        let Ok(lon) = lon_s.parse::<f64>() else { continue };
+        let Ok(lat) = lat_s.parse::<f64>() else { continue };
+        if lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+            pts.push((lat, lon));
+        }
+    }
+    pts
 }
 
 fn to_e6(deg: f64) -> i32 {
@@ -558,5 +1011,62 @@ mod tests {
         assert_eq!(simp[0], (0.0, 0.0));
         assert_eq!(simp[1], (1.0, 0.0));
         assert_eq!(simp[2], (1.0, 1.0));
+    }
+
+    #[test]
+    fn wkt_parser_and_disk_tile_store_roundtrip() {
+        let mut store = GeoTileStore::new();
+        assert_eq!(
+            store.ingest_wkt_str(
+                "LINESTRING(19.784 50.077, 19.790 50.078)",
+                GeoCategory::Taxiway,
+                GeoLod::Airport,
+                0.00001,
+                false
+            ),
+            1
+        );
+        assert_eq!(
+            store.ingest_wkt_str(
+                "POLYGON((19.780 50.075, 19.782 50.075, 19.782 50.076, 19.780 50.075))",
+                GeoCategory::Terminal,
+                GeoLod::Airport,
+                0.00001,
+                false
+            ),
+            1
+        );
+        assert_eq!(
+            store.ingest_wkt_str(
+                "POINT(19.785 50.078)",
+                GeoCategory::Helipad,
+                GeoLod::Airport,
+                0.00001,
+                true
+            ),
+            1
+        );
+
+        let tmp = std::env::temp_dir().join(format!("fs_geo_disk_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let summary = store.write_disk_tiles(&tmp).expect("write disk tiles");
+        assert_eq!(summary.storage_mode, "on-demand-disk");
+        assert!(summary.disk_bytes > 40);
+        assert_eq!(summary.airport_tiles, 1);
+
+        let disk = DiskGeoTileStore::open(&tmp, 32).expect("open disk store");
+        let tx = ((19.784_f64 + 180.0) / 0.1).floor() as i32;
+        let ty = ((50.077_f64 + 90.0) / 0.1).floor() as i32;
+        let bin = disk.read_tile_fsg1(GeoLod::Airport, tx, ty);
+        assert_eq!(&bin[0..4], b"FSG1");
+        let feat_cnt = u32::from_le_bytes(bin[8..12].try_into().unwrap());
+        assert_eq!(feat_cnt, 3);
+
+        // Missing tile returns valid empty 16-byte FSG1 header
+        let empty = disk.read_tile_fsg1(GeoLod::Airport, 0, 0);
+        assert_eq!(empty.len(), 16);
+        assert_eq!(u32::from_le_bytes(empty[8..12].try_into().unwrap()), 0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

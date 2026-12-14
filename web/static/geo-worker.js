@@ -20,6 +20,9 @@ const CATEGORY_STYLE = {
   10: { r: 0.56, g: 0.64, b: 0.74, yOff: 0.024 }, // Hangar outline
   11: { r: 0.26, g: 0.34, b: 0.44, yOff: 0.017 }, // Airport service road
   12: { r: 0.48, g: 0.66, b: 0.82, yOff: 0.016 }, // City point marker
+  13: { r: 0.40, g: 0.58, b: 0.72, yOff: 0.021 }, // Aircraft parking position / stand
+  14: { r: 0.74, g: 0.66, b: 0.38, yOff: 0.025 }, // Helipad (subtle warm amber)
+  15: { r: 0.50, g: 0.56, b: 0.64, yOff: 0.019 }, // OSM runway outline (sits cleanly beneath OurAirports primary runway slabs)
 };
 
 function decodeAndTransformFsg1(buffer, originLat, originLon, originAltM, maxRadiusKm) {

@@ -840,7 +840,14 @@ async fn get_geo_status(State(app): State<AppState>) -> ApiResponse {
     let t0 = Instant::now();
     let req_id = next_id("req");
     let sum = app.geo_store.summary();
-    json_with_observability(json!(sum), &req_id, &[], t0, 0.0, 0.0)
+    let (cache_entries, cache_hits, cache_misses) = app.geo_store.cache_stats();
+    let mut val = json!(sum);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("cache_entries".to_string(), json!(cache_entries));
+        obj.insert("cache_hits".to_string(), json!(cache_hits));
+        obj.insert("cache_misses".to_string(), json!(cache_misses));
+    }
+    json_with_observability(val, &req_id, &[], t0, 0.0, 0.0)
 }
 
 async fn get_geo_tile(
@@ -856,7 +863,10 @@ async fn get_geo_tile(
     }
 
     let t_ser = Instant::now();
-    let bytes = app.geo_store.encode_tile_fsg1(lod, tx, ty);
+    let geo_store = app.geo_store.clone();
+    let bytes = tokio::task::spawn_blocking(move || geo_store.get_tile_fsg1(lod, tx, ty))
+        .await
+        .map_err(|e| internal_error(anyhow::anyhow!("geo tile task join error: {e}")))?;
     let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let timings = StageTimings {
