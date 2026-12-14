@@ -28,6 +28,8 @@ Acceptance: representative queries return correctly grouped and time-ordered obs
 
 ## M2 — Desktop visualization prototype
 
+- [ ] Establish the Rust service and browser client using the references in [technology.md](technology.md).
+- [ ] Integrate The Mechanics distribution for browser UI and adapt its visual grammar for spatial controls.
 - [ ] Convert geographic coordinates to a local 3D frame.
 - [ ] Render airport anchors and abstract aircraft paths.
 - [ ] Select a date and move, widen or narrow a time interval.
@@ -39,7 +41,7 @@ Acceptance: a recognizable airport fountain effect, with readable geometry at di
 
 ## M3 — VR interaction
 
-- [ ] Select target headset/runtime and rendering technology.
+- [ ] Confirm the target headset and browser compatibility with the selected A-Frame / Three.js / WebXR stack; inspect VRiemann first.
 - [ ] Implement airport teleportation, free observation and scale controls.
 - [ ] Map interval movement and resizing to controllers.
 - [ ] Verify selection, replay and comfortable performance on the chosen headset.
@@ -95,4 +97,4 @@ The proposed database and table names are illustrative until the first schema is
 
 ## Open decisions
 
-Implementation language, importer format contract, physical schema, flight segmentation heuristics, geographic indexing, API serialization, rendering stack, headset/runtime, time-zone presentation and final visual identity remain open. Document decisions as evidence becomes available.
+The language, backend framework direction, browser rendering/VR stack and UI design system are selected; see [technology.md](technology.md). Importer format contract, physical schema, flight segmentation heuristics, geographic indexing, API serialization, exact dependency versions, headset/browser compatibility, deployment, time-zone presentation and trajectory-specific visual choices remain open. The implementation agent should design and tune the ClickHouse schema after inspecting the data and measuring the workload. Document decisions as evidence becomes available.

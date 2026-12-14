@@ -1,6 +1,6 @@
 # Proposed architecture
 
-Status: initial design; schemas and interfaces below are proposals, not implemented contracts.
+Status: initial design; schemas and interfaces below are proposals, not implemented contracts. The selected stack and reference project hierarchy are defined in [technology.md](technology.md).
 
 ## 1. Source data
 
@@ -61,6 +61,8 @@ Split at validated temporal gaps and incompatible transitions. Handle cross-midn
 
 ## 4. ClickHouse physical design
 
+The implementation agent owns the initial DDL and subsequent tuning after inspecting real source records. The logical model above is guidance, not a mandated physical schema. Preserve data correctness while choosing and benchmarking types, keys, codecs, partitioning and secondary access paths.
+
 Use MergeTree-family tables initially. Benchmark a time-first sort key against a spatial/time key, such as a derived H3 or Morton cell plus time and aircraft ID. Evaluate a separate projection or derived table for aircraft/segment-ordered lookups only when measurements justify the storage overhead.
 
 Candidate partitioning: monthly observation time partitions. Compare appropriate alternatives with actual import and query workloads. Spatial cell filters should narrow candidate rows, followed by exact geographic filtering. Handle antimeridian and polar cases.
@@ -101,6 +103,6 @@ Distinguish sample count from aircraft count and traffic flux. Sampling rates va
 
 ## 8. Deployment and security
 
-Initial development can use a local ClickHouse instance on Linux. Keep database credentials outside version control; the viewer should access a bounded query service rather than expose ClickHouse credentials. The backend language, packaging, renderer and VR runtime are open decisions.
+Initial development can use a local ClickHouse instance on Linux. Keep database credentials outside version control; the viewer should access a bounded query service rather than expose ClickHouse credentials. Use Rust with Laravel Rust, Axum and Tokio for the service and a dedicated ClickHouse data access layer. Laravel Rust does not list ClickHouse as a supported native model/migration database; do not introduce a second database merely to satisfy the framework. Serve the A-Frame/Three.js/WebXR browser client from the same application where practical, following Machina Visualis and VRiemann. Serve assets locally and use a trusted HTTPS origin for WebXR on headsets. Packaging, exact dependency versions and the wire encoding remain open decisions.
 
 Source archives, databases and bulk generated files are external to Git. Preserve dataset provenance and applicable licensing obligations; do not redistribute source data under CC0 merely because the repository uses that license.

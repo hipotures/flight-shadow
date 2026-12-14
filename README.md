@@ -43,12 +43,13 @@ Historical ADS-B archives     Airport reference data
                       Desktop / VR interface
 ```
 
-ClickHouse is the initial storage and analytical engine. The implementation language, rendering engine, VR runtime and deployment details remain open until the first data experiments.
+The backend and ingestion tooling use Rust (edition 2024), following the Laravel Rust / Axum / Tokio architecture of [Machina Visualis](https://github.com/hipotures/machina-visualis). ClickHouse is the analytical engine. The browser client uses A-Frame, Three.js and WebXR, with [VRiemann](https://github.com/hipotures/vriemann) as its primary reference. [The Mechanics](https://github.com/hipotures/the-mechanics) defines the UI design language. Exact dependency versions, the physical database schema, deployment and data transfer encoding will be established during implementation.
 
 ## Documentation
 
 - [Product vision and interaction model](docs/vision.md)
 - [Data and system architecture](docs/architecture.md)
+- [Technology stack and reference projects](docs/technology.md)
 - [Development roadmap and first benchmark](docs/roadmap.md)
 - [Agent contribution instructions](AGENTS.md)
 

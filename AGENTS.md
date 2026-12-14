@@ -6,9 +6,18 @@ FlightShadow is an immersive, abstract visualization of historical air traffic. 
 
 ## Current priority
 
-Follow docs/roadmap.md. Start with one UTC day of global ADS-B traces and airport reference data. Measure import correctness, compressed storage and representative ClickHouse queries before scaling to months or years or committing to a rendering stack.
+Follow docs/roadmap.md. Start with one UTC day of global ADS-B traces and airport reference data. Measure import correctness, compressed storage and representative ClickHouse queries before scaling to months or years. The selected technology direction is documented in docs/technology.md; physical ClickHouse design must follow the actual imported data and benchmark results.
 
 Do not mistake planned features for implemented functionality. Do not invent benchmark results, available commands, endpoints or tests.
+
+## Technology and reference projects
+
+- Use Rust for ingestion, data processing and server-side functionality. Follow the Laravel Rust, Axum and Tokio integration pattern in [Machina Visualis](https://github.com/hipotures/machina-visualis). Use a dedicated ClickHouse client/data access layer, not a fictional Laravel ORM adapter.
+- Use browser-based A-Frame / Three.js / WebXR. Inspect these references in this exact order: [VRiemann](https://github.com/hipotures/vriemann), [Profunda Immersio](https://github.com/hipotures/ProfundaImmersio), [Quaternion Julia Fractal Explorer](https://github.com/hipotures/quaternion-julia-fractal-explorer). VRiemann takes precedence for conflicting VR/rendering patterns.
+- Use [The Mechanics](https://github.com/hipotures/the-mechanics) as the interface design system. Read its design guidance, distribution instructions and agent skill before implementing UI. Adapt spatial panels to VR legibility without importing unrelated application features.
+- Prefer native browser modules and locally served assets, following VRiemann and Machina Visualis. Do not introduce a mandatory frontend bundler, native VR engine or Rust/WASM renderer without a demonstrated need and documented decision.
+- Inspect real archive samples, then create and tune the physical ClickHouse schema autonomously. Document tradeoffs and benchmark changes rather than treating the illustrative logical model as final DDL.
+- Consult [Laravel Rust](https://laravel.com/rust) and version-matched documentation. Select and pin compatible dependencies during implementation; reference versions are not automatic requirements.
 
 ## Working rules
 
@@ -51,4 +60,5 @@ Run the relevant existing tests and formatters when available. If no runnable te
 - README.md: public project overview.
 - docs/vision.md: product goals, interaction model and visual behavior.
 - docs/architecture.md: proposed data contracts and system design.
+- docs/technology.md: selected technology direction and ordered reference projects.
 - docs/roadmap.md: implementation sequence, acceptance criteria and benchmark plan.

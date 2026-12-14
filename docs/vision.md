@@ -30,7 +30,7 @@ A full-day view should be available, but a shorter default exposure (proposed: o
 | Playback speed | Rate at which historical time advances |
 | Filters | Departures, arrivals, transit, altitude or selected trajectory |
 
-On VR controllers, moving an interval and expanding or contracting its duration should feel continuous. Exact control mappings are deferred until the target headset and runtime are selected.
+On VR controllers, moving an interval and expanding or contracting its duration should feel continuous. Exact control mappings are deferred until the target headset/browser is verified. Use the selected WebXR stack and the controller interaction precedents in [technology.md](technology.md).
 
 ## Visual modes
 
@@ -70,7 +70,7 @@ Selecting a trajectory isolates or highlights its observed route. The user can c
 
 ## Visual constraints
 
-- Prefer a dark or neutral abstract space with legible paths; the final visual style is open.
+- Use [The Mechanics](https://github.com/hipotures/the-mechanics) for the application interface: Sharp Retro-Tech / Structured Technical Minimalism. Adapt its hierarchy and tokens for spatial panels. The abstract 3D scene, path colors and effects remain data-driven artistic decisions, with VRiemann as the primary technical reference.
 - Airport positions and optional runway lines provide minimal geographic context.
 - Avoid photorealistic aircraft, terminals, detailed scenery and simulated aircraft physics in the initial scope.
 - Do not imply that a flight landed on a specific runway unless evidence supports that association.
