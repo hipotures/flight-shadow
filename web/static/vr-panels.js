@@ -599,7 +599,145 @@ export class VrPanelRig {
     });
 
     // 2. Center-bottom panel: Timeline, Exposure, Styles, Steppers, Quality & Settings toggle
+    //    (Automatically switches to Live Sky MR Control Deck when Live Sky mode is active!)
     const ctrl = new SpatialPanel(THREE, 'ctrl', 1.24, 0.94, 1040, 790, 'VR CONTROL DECK', (c, p, hov) => {
+      if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+        const ls = (this.actions.getLiveSkyState && this.actions.getLiveSkyState()) || {};
+        const cal = ls.calibration || {};
+        const profName = ls.profile?.name || 'No profile';
+        const lmName = ls.selectedLandmark?.name || 'No landmark';
+        const calArmed = Boolean(this.actions.isLiveCalibrationArmed && this.actions.isLiveCalibrationArmed());
+
+        drawText(c, 'LIVE SKY & GEOREFERENCED MIXED REALITY (M5)', 28, 96, {
+          size: 21,
+          weight: 700,
+          color: '#22d3ee',
+        });
+        drawText(
+          c,
+          `Profile: ${profName.slice(0, 36)}   |   Feed: ${(ls.providerId || 'simulated').toUpperCase()} (${ls.sseState || '—'}, ${ls.aircraftCount || 0} ac)`,
+          28,
+          128,
+          { size: 17, font: MONO, color: '#cbd5e1' },
+        );
+
+        // Row 1: Observer Profile & Feed Selection
+        p.button(c, 28, 152, 236, 54, 'Next Profile', () => this.actions.cycleLiveProfile && this.actions.cycleLiveProfile(), {
+          accent: true,
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        const providers = [
+          ['simulated', 'Simulated'],
+          ['adsblol', 'ADSB.lol'],
+          ['replay', 'Replay'],
+          ['readsb', 'readsb'],
+        ];
+        let px = 278;
+        for (const [pid, plbl] of providers) {
+          p.button(c, px, 152, 174, 54, plbl, () => this.actions.setLiveProvider && this.actions.setLiveProvider(pid), {
+            active: ls.providerId === pid,
+            fontSize: 17,
+            hoverWidget: hov,
+          });
+          px += 184;
+        }
+
+        // Row 2: True-North Landmark Calibration
+        drawText(
+          c,
+          `Landmark: ${lmName.slice(0, 34)}   |   Yaw: ${((cal.yawOffsetDeg || 0) + (cal.fineYawTrimDeg || 0)).toFixed(1)}° (${cal.calibrated ? 'CALIBRATED' : 'Uncalibrated'})`,
+          28,
+          248,
+          { size: 17, font: MONO, color: cal.needsRecalibration ? '#fde68a' : '#7dd3fc' },
+        );
+        p.button(c, 28, 268, 230, 56, 'Next Landmark', () => this.actions.cycleLiveLandmark && this.actions.cycleLiveLandmark(), {
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 270, 268, 268, 56, calArmed ? 'Aim Landmark + Trig!' : 'Calibrate True North', () => this.actions.armLiveCalibration && this.actions.armLiveCalibration(), {
+          warn: calArmed,
+          accent: !calArmed,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 550, 268, 138, 56, 'Yaw -0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(-0.5), {
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 700, 268, 138, 56, 'Yaw +0.5°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(0.5), {
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 850, 268, 162, 56, 'Flip 180°', () => this.actions.adjustLiveYawTrim && this.actions.adjustLiveYawTrim(180), {
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+
+        // Row 3: Visual toggles & marker size
+        p.button(c, 28, 360, 186, 54, ls.showLabels ? 'Labels: ON' : 'Labels: OFF', () => this.actions.toggleLiveLabels && this.actions.toggleLiveLabels(), {
+          active: Boolean(ls.showLabels),
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 226, 360, 198, 54, ls.showTrails ? 'Live Trails: ON' : 'Live Trails: OFF', () => this.actions.toggleLiveTrails && this.actions.toggleLiveTrails(), {
+          active: Boolean(ls.showTrails),
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 436, 360, 226, 54, ls.historicalOverlay ? 'Hist Overlay: ON' : 'Hist Overlay: OFF', () => this.actions.toggleLiveHistOverlay && this.actions.toggleLiveHistOverlay(), {
+          active: Boolean(ls.historicalOverlay),
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 674, 360, 164, 54, 'Marker -', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(-0.2), {
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+        p.button(c, 850, 360, 162, 54, 'Marker +', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(0.2), {
+          mono: true,
+          fontSize: 17,
+          hoverWidget: hov,
+        });
+
+        // Safety & operational disclosure
+        drawText(c, 'OBSERVATIONAL & EDUCATIONAL ONLY — Not for aviation navigation or collision avoidance.', 28, 466, {
+          size: 16,
+          font: MONO,
+          color: '#fde68a',
+        });
+        drawText(c, 'Point controller at any aircraft reticle and pull Trigger to inspect live ADS-B telemetry.', 28, 496, {
+          size: 16,
+          font: MONO,
+          color: '#94a3b8',
+        });
+
+        // Bottom bar: Switch back to Historical, Recenter, Settings, Exit XR
+        p.button(c, 28, 692, 240, 62, 'Historical Mode', () => this.actions.toggleLiveSkyMode && this.actions.toggleLiveSkyMode(), {
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        p.button(c, 282, 692, 220, 62, 'Recenter Panels', () => this.actions.recenter(), {
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        p.button(c, 516, 692, 240, 62, 'Settings & Comfort', () => this.toggleSettingsPanel(), {
+          active: this.settingsOpen,
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        p.button(c, 770, 692, 242, 62, 'Exit XR', () => this.actions.exitVr(), {
+          warn: true,
+          fontSize: 18,
+          hoverWidget: hov,
+        });
+        return;
+      }
+
       const s = this.actions.getState();
       const bounds = this.actions.getWindowBoundsMs();
       const spanSec = Math.max(1, (bounds.endMs - bounds.startMs) / 1000);
@@ -879,13 +1017,68 @@ export class VrPanelRig {
       );
     });
 
-    // 3. Right panel: Performance Telemetry, Inspector & Airport Legend
+    // 3. Right panel: Performance Telemetry, Inspector & Airport Legend (or Live Sky Telemetry in M5)
     const info = new SpatialPanel(THREE, 'info', 0.88, 1.14, 760, 980, 'TELEMETRY & INSPECTOR', (c, p, hov) => {
+      const s = this.actions.getState();
+      if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
+        const ls = (this.actions.getLiveSkyState && this.actions.getLiveSkyState()) || {};
+        const ac = this.actions.getSelectedLiveAircraft && this.actions.getSelectedLiveAircraft();
+        const cal = ls.calibration || {};
+        drawText(c, 'LIVE SKY STATUS', 28, 94, { size: 22, weight: 700, color: '#22d3ee' });
+        const statusLines = [
+          `Feed:       ${ls.providerId || 'simulated'}  (SSE: ${ls.sseState || '—'})`,
+          `Aircraft:   ${ls.aircraftCount || 0} active   SSE lag: ${Math.round(ls.lastSseLatencyMs || 0)} ms`,
+          `Observer:   ${(ls.profile?.name || '—').slice(0, 30)}`,
+          `Coords:     ${ls.profile ? ls.profile.lat_deg.toFixed(4) + ', ' + ls.profile.lon_deg.toFixed(4) : '—'}`,
+          `Calibration:${cal.calibrated ? ' OK' : ' Uncalibrated'}  Yaw ${((cal.yawOffsetDeg || 0) + (cal.fineYawTrimDeg || 0)).toFixed(1)}°`,
+        ];
+        let ly = 136;
+        for (const ln of statusLines) {
+          drawText(c, ln, 28, ly, { size: 18, font: MONO, color: '#cbd5e1' });
+          ly += 34;
+        }
+        c.fillStyle = 'rgba(120, 152, 196, 0.25)';
+        c.fillRect(28, 326, 704, 2);
+
+        if (ac) {
+          drawText(c, 'SELECTED LIVE AIRCRAFT', 28, 368, { size: 23, weight: 700, color: '#fbbf24' });
+          const altTxt =
+            ac.alt_m != null
+              ? `${formatAltitude(ac.alt_m / 0.3048, s.unitProfile)} (${ac.alt_source})`
+              : ac.on_ground
+                ? 'On Ground'
+                : 'Unknown (airborne)';
+          const rows = [
+            `Callsign:   ${ac.callsign || '—'}  (${ac.icao_hex.toUpperCase()})`,
+            `Aircraft:   ${ac.aircraft_type || '—'}  Reg: ${ac.registration || '—'}`,
+            `Altitude:   ${altTxt}`,
+            `Speed/Hdg:  ${ac.ground_speed_kt != null ? formatSpeed(ac.ground_speed_kt, s.unitProfile) : '—'}  Hdg ${ac.track_deg != null ? Math.round(ac.track_deg) + '°' : '—'}`,
+            `Vert Rate:  ${ac.vertical_rate_fpm != null ? formatVerticalRate(ac.vertical_rate_fpm, s.unitProfile) : '—'}`,
+            `Sky Pos:    Az ${ac.azimuth_deg?.toFixed(1) ?? '—'}°  El ${ac.elevation_deg?.toFixed(1) ?? '—'}°`,
+            `Distance:   ${formatDistance((ac.slant_range_m || 0) / 1000, s.unitProfile)}`,
+            `Freshness:  ${ac.freshness} (obs ${ac.observation_age_s?.toFixed(1) ?? '0'}s, pred +${ac.prediction_age_s?.toFixed(1) ?? '0'}s)`,
+            `Uncertainty:±${ac.estimated_ang_uncertainty_deg?.toFixed(2) ?? '—'}° (heuristic)`,
+          ];
+          let sy = 414;
+          for (const row of rows) {
+            drawText(c, row, 28, sy, { size: 19, font: MONO, color: '#f8fafc' });
+            sy += 38;
+          }
+          p.button(c, 28, 868, 704, 58, 'Clear Selection', () => this.actions.clearSelection(), {
+            hoverWidget: hov,
+          });
+        } else {
+          drawText(c, 'NO AIRCRAFT SELECTED', 28, 410, { size: 22, weight: 700, color: '#94a3b8' });
+          drawText(c, 'Aim controller laser at any aircraft reticle', 28, 456, { size: 18, color: '#cbd5e1' });
+          drawText(c, 'in the sky and pull Trigger to inspect.', 28, 488, { size: 18, color: '#cbd5e1' });
+        }
+        return;
+      }
+
       const m = this.actions.getMetrics();
       const r = m.render || {};
       const api = m.api || {};
       const gpu = m.gpu || {};
-      const s = this.actions.getState();
 
       const frameMs = r.avgFrameMs || 0;
       const budgetRatio = Math.min(1.5, frameMs / 13.9);

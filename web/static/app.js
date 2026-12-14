@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js';
-import { FlightShadowScene } from './scene.js';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.1';
+import { FlightShadowScene } from './scene.js?v=5.1';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js';
-import { VrPanelRig } from './vr-panels.js';
+import { VrControllerManager } from './vr-controls.js?v=5.1';
+import { VrPanelRig } from './vr-panels.js?v=5.1';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1493,7 +1493,97 @@ async function boot() {
         }
         return null;
       },
-      adjustLiveYawTrim: (delta) => liveSky && liveSky.adjustFineYaw(delta),
+      adjustLiveYawTrim: (delta) => {
+        if (liveSky) liveSky.adjustFineYaw(delta);
+        if (vrPanels) vrPanels.markDirty();
+      },
+      getLiveSkyState: () => {
+        if (!liveSky) return {};
+        const lmSel = $('live-landmark-select');
+        const lmId = lmSel ? lmSel.value : '';
+        const selectedLandmark =
+          liveSky.activeProfile?.landmarks?.find((l) => l.id === lmId) ||
+          liveSky.activeProfile?.landmarks?.[0] ||
+          null;
+        return {
+          providerId: liveSky.providerId,
+          sseState: liveSky.sseState,
+          aircraftCount: liveSky.aircraftMap.size,
+          lastSseLatencyMs: liveSky.lastSseLatencyMs,
+          profile: liveSky.activeProfile,
+          selectedLandmark,
+          calibration: liveSky.calibration,
+          showLabels: liveSky.prefs.showLabels,
+          showTrails: liveSky.prefs.showTrails,
+          historicalOverlay: liveSky.prefs.historicalOverlay,
+          markerScale: liveSky.prefs.markerScale,
+        };
+      },
+      getSelectedLiveAircraft: () => (liveSky ? liveSky.getSelectedAircraft() : null),
+      cycleLiveProfile: () => {
+        if (!observerProfiles.length) return;
+        const curIdx = observerProfiles.findIndex((p) => p.id === liveSky?.activeProfile?.id);
+        const next = observerProfiles[(curIdx + 1) % observerProfiles.length];
+        if ($('live-profile-select')) $('live-profile-select').value = next.id;
+        applyObserverProfile(next);
+        if (vrPanels) vrPanels.markDirty();
+      },
+      cycleLiveLandmark: () => {
+        const lms = liveSky?.activeProfile?.landmarks || [];
+        const sel = $('live-landmark-select');
+        if (!lms.length || !sel) return;
+        const idx = lms.findIndex((l) => l.id === sel.value);
+        const next = lms[(idx + 1) % lms.length];
+        sel.value = next.id;
+        if (vrPanels) vrPanels.markDirty();
+      },
+      setLiveProvider: async (pid) => {
+        if ($('live-provider-select')) $('live-provider-select').value = pid;
+        const p = liveSky?.activeProfile;
+        await fetch('/api/v1/live/provider', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider_id: pid,
+            lat: p?.lat_deg,
+            lon: p?.lon_deg,
+            alt_m: p ? p.elevation_m + p.height_above_ground_m : 249.0,
+            radius_km: liveSky?.prefs?.radiusKm || 100,
+          }),
+        });
+        if (liveSky && liveSky.active) liveSky.connectStream();
+        if (vrPanels) vrPanels.markDirty();
+      },
+      toggleLiveLabels: () => {
+        if (!liveSky) return;
+        liveSky.prefs.showLabels = !liveSky.prefs.showLabels;
+        if ($('live-labels-toggle')) $('live-labels-toggle').checked = liveSky.prefs.showLabels;
+        if (vrPanels) vrPanels.markDirty();
+      },
+      toggleLiveTrails: () => {
+        if (!liveSky) return;
+        liveSky.prefs.showTrails = !liveSky.prefs.showTrails;
+        if ($('live-trails-toggle')) $('live-trails-toggle').checked = liveSky.prefs.showTrails;
+        if (vrPanels) vrPanels.markDirty();
+      },
+      toggleLiveHistOverlay: () => {
+        if (!liveSky) return;
+        const next = !liveSky.prefs.historicalOverlay;
+        if ($('live-hist-overlay-toggle')) {
+          $('live-hist-overlay-toggle').checked = next;
+          $('live-hist-overlay-toggle').dispatchEvent(new Event('change'));
+        }
+        if (vrPanels) {
+          if (vrPanels.panels?.nav) vrPanels.panels.nav.mesh.visible = next;
+          vrPanels.markDirty();
+        }
+      },
+      stepLiveMarkerScale: (delta) => {
+        if (!liveSky) return;
+        liveSky.prefs.markerScale = Math.max(0.5, Math.min(2.0, Math.round((liveSky.prefs.markerScale + delta) * 10) / 10));
+        if ($('live-marker-size')) $('live-marker-size').value = String(liveSky.prefs.markerScale);
+        if (vrPanels) vrPanels.markDirty();
+      },
       switchToArFromVr: () => {
         setAppMode('live');
         if (sceneEl.is('vr-mode')) {
@@ -1644,6 +1734,12 @@ async function boot() {
       // Isolate historical #world visibility unless Historical Overlay is explicitly enabled
       worldEl.object3D.visible = !isLive || liveSky.prefs.historicalOverlay;
       liveSky.setActive(isLive);
+      if (vrPanels) {
+        if (vrPanels.panels?.nav) {
+          vrPanels.panels.nav.mesh.visible = !isLive || liveSky.prefs.historicalOverlay;
+        }
+        vrPanels.markDirty();
+      }
 
       if (isLive) {
         if (!sceneEl.is('vr-mode')) {
