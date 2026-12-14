@@ -29,6 +29,7 @@ Do not mistake planned features for implemented functionality. Do not invent ben
 - Do not introduce paid services, mandatory cloud dependencies or large downloads without explicit approval. Use small fixtures for development and CI.
 - Never commit credentials, raw archives, local database files or generated bulk datasets. Keep source-data attribution and licensing separate from the repository's CC0 license.
 - Do not modify the license, rewrite Git history, force-push, or perform destructive database operations without explicit authorization.
+- Commit and push verified changes to the remote repository when completing tasks.
 - Update affected documentation when behavior, data contracts or architectural decisions change.
 
 ## Data correctness
