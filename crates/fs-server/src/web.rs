@@ -137,8 +137,15 @@ fn parse_utc_ms(raw: &str) -> Option<i64> {
         .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
 }
 
+const BUILD_COMMIT: &str = env!("FS_BUILD_COMMIT");
+const BUILD_DIRTY_STR: &str = env!("FS_BUILD_DIRTY");
+
 async fn health_live() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+    Json(json!({
+        "status": "ok",
+        "build_commit": BUILD_COMMIT,
+        "build_dirty": BUILD_DIRTY_STR == "true",
+    }))
 }
 
 async fn health_ready(State(app): State<AppState>) -> ApiResponse {
@@ -156,6 +163,8 @@ async fn health_ready(State(app): State<AppState>) -> ApiResponse {
     json_with_observability(
         json!({
             "status": "ok",
+            "build_commit": BUILD_COMMIT,
+            "build_dirty": BUILD_DIRTY_STR == "true",
             "clickhouse_version": ver,
         }),
         &req_id,

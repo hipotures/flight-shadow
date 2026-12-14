@@ -374,15 +374,37 @@ def execute_http_request(
 # Environment & Dataset Snapshot
 # ---------------------------------------------------------------------------
 
-def git_commit_short() -> str:
+def git_commit_info() -> tuple[str, bool]:
+    """Return `(short_sha, is_dirty)` for the local repository."""
     try:
-        return subprocess.check_output(
+        sha = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
+        dirty_out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return (sha or "unknown", bool(dirty_out))
     except Exception:
-        return "unknown"
+        return ("unknown", False)
+
+
+def resolve_build_tag(server_health: dict[str, Any], local_commit: str, local_dirty: bool) -> tuple[str, bool, str]:
+    """
+    Prefer the actually running server's compiled `build_commit` from `/health/ready`
+    over local `git HEAD`, appending `-dirty` when the build or working tree is uncommitted.
+    Returns `(commit_tag, is_dirty, source)`.
+    """
+    srv_commit = server_health.get("build_commit")
+    if isinstance(srv_commit, str) and srv_commit and srv_commit != "unknown":
+        srv_dirty = bool(server_health.get("build_dirty", False))
+        tag = f"{srv_commit}-dirty" if srv_dirty else srv_commit
+        return (tag, srv_dirty, "server:/health/ready")
+    tag = f"{local_commit}-dirty" if local_dirty else local_commit
+    return (tag, local_dirty, "local:git")
 
 
 def read_cpu_info() -> dict[str, Any]:
@@ -433,27 +455,39 @@ def capture_environment_snapshot(
     ch: ClickHouseClient | None,
     insecure: bool = False,
 ) -> dict[str, Any]:
+    local_sha, local_dirty = git_commit_info()
     snap: dict[str, Any] = {
         "captured_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "git_commit": git_commit_short(),
+        "local_git_commit": local_sha,
+        "local_git_dirty": local_dirty,
         "os": f"{platform.system()} {platform.release()}",
         "python_version": platform.python_version(),
         "cpu": read_cpu_info(),
         "memory": read_mem_info(),
         "storage": read_disk_info(),
+        "server_health": {},
         "clickhouse": {},
         "geo_layer": {},
         "availability": {},
     }
 
-    # Fetch /api/v1/availability & /api/v1/geo/status via HTTP (no full table scan)
-    for key, ep in [("availability", "/api/v1/availability"), ("geo_layer", "/api/v1/geo/status")]:
+    # Fetch /health/ready, /api/v1/availability & /api/v1/geo/status via HTTP (no full table scan)
+    for key, ep in [
+        ("server_health", "/health/ready"),
+        ("availability", "/api/v1/availability"),
+        ("geo_layer", "/api/v1/geo/status"),
+    ]:
         try:
             ctx = ssl._create_unverified_context() if insecure else None
             with urllib.request.urlopen(f"{base_url.rstrip('/')}{ep}", timeout=15, context=ctx) as r:
                 snap[key] = json.loads(r.read().decode("utf-8"))
         except Exception as e:
             snap[key] = {"error": str(e)}
+
+    build_tag, build_dirty, build_src = resolve_build_tag(snap["server_health"], local_sha, local_dirty)
+    snap["git_commit"] = build_tag
+    snap["build_dirty"] = build_dirty
+    snap["build_commit_source"] = build_src
 
     if ch is not None:
         try:
@@ -867,7 +901,7 @@ def render_markdown_report(summary: dict[str, Any], env_before: dict[str, Any], 
         "",
         f"- **Schema Version:** `{summary['report_schema_version']}`",
         f"- **UTC Timestamp:** `{summary['started_utc']}`",
-        f"- **Git Commit:** `{summary['git_commit']}`",
+        f"- **Server Build Commit:** `{summary['git_commit']}` (`{summary.get('build_commit_source', 'unknown')}`)",
         f"- **Profile / Family:** `{summary['profile']}` (`{summary['workload_family']}`)",
         f"- **Base URL:** `{summary['base_url']}`",
         f"- **Concurrency / Repetitions / Warm-up:** `{summary['concurrency']}` / `{summary['repetitions']}` / `{summary['warmup']}`",
@@ -1017,12 +1051,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             database=args.clickhouse_db,
         )
 
-    commit = git_commit_short()
+    env_before = capture_environment_snapshot(args.base_url, ch, insecure=args.insecure)
+    commit = env_before.get("git_commit", "unknown")
     ts_slug = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{ts_slug}-{commit}"
     out_dir = Path(args.output_dir) / run_id
-
-    env_before = capture_environment_snapshot(args.base_url, ch, insecure=args.insecure)
     avail_days = [d["day_utc"] for d in env_before.get("availability", {}).get("days", []) if isinstance(d, dict) and "day_utc" in d]
     airports = [a.strip().upper() for a in args.airports.split(",") if a.strip()] if args.airports else [a[0] for a in DEFAULT_AIRPORTS]
 
@@ -1142,6 +1175,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         "run_id": run_id,
         "started_utc": started_utc,
         "git_commit": commit,
+        "build_commit_source": env_before.get("build_commit_source", "unknown"),
+        "build_dirty": bool(env_before.get("build_dirty", False)),
+        "local_git_commit": env_before.get("local_git_commit", "unknown"),
         "profile": args.profile,
         "workload_family": workload_family,
         "base_url": args.base_url,

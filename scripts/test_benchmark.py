@@ -84,6 +84,21 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertTrue(cmp_reg["compatible"])
         self.assertEqual(len(cmp_reg["regressions"]), 2)
 
+    def test_build_commit_provenance_and_dirty_flag(self):
+        tag, dirty, src = bm.resolve_build_tag({"build_commit": "2df9b89", "build_dirty": False}, "aaaa111", True)
+        self.assertEqual(tag, "2df9b89")
+        self.assertFalse(dirty)
+        self.assertEqual(src, "server:/health/ready")
+
+        tag2, dirty2, _ = bm.resolve_build_tag({"build_commit": "2df9b89", "build_dirty": True}, "2df9b89", False)
+        self.assertEqual(tag2, "2df9b89-dirty")
+        self.assertTrue(dirty2)
+
+        tag3, dirty3, src3 = bm.resolve_build_tag({}, "2df9b89", True)
+        self.assertEqual(tag3, "2df9b89-dirty")
+        self.assertTrue(dirty3)
+        self.assertEqual(src3, "local:git")
+
     def test_report_bundle_generation(self):
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "20261214T200000Z-abc1234"
