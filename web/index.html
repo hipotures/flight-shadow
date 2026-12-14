@@ -67,12 +67,28 @@
             <div class="fs-label-row">
               <label class="fs-label" for="live-profile-select">Observer Profile</label>
               <div class="fs-quick-btns">
+                <button id="btn-live-manual-profile" class="tm-btn tm-btn--sm" data-tm-tip="Add observer profile with manual coordinates">+Manual</button>
                 <button id="btn-live-phone-gps" class="tm-btn tm-btn--sm" data-tm-tip="Use browser/phone geolocation">GPS</button>
                 <button id="btn-live-from-airport" class="tm-btn tm-btn--sm" data-tm-tip="Create profile at current airport">+Apt</button>
               </div>
             </div>
             <select id="live-profile-select" class="tm-select fs-select"></select>
             <div class="fs-meta-line fs-mono" id="live-profile-coords">—</div>
+            <div id="live-manual-form" class="fs-stack" hidden style="margin-top:6px; padding:6px; border:1px solid rgba(120,152,196,0.3); background:rgba(8,12,20,0.6);">
+              <input id="live-man-name" class="tm-input fs-input" type="text" placeholder="Profile name (e.g. Home Balcony)">
+              <div class="fs-grid-2">
+                <input id="live-man-lat" class="tm-input fs-input fs-mono" type="number" step="0.0001" placeholder="Lat (-90..90)">
+                <input id="live-man-lon" class="tm-input fs-input fs-mono" type="number" step="0.0001" placeholder="Lon (-180..180)">
+              </div>
+              <div class="fs-grid-2">
+                <input id="live-man-elev" class="tm-input fs-input fs-mono" type="number" step="1" placeholder="Elev m (MSL)" value="240">
+                <input id="live-man-agl" class="tm-input fs-input fs-mono" type="number" step="0.5" placeholder="Eye AGL m" value="2.0">
+              </div>
+              <div class="fs-btn-row">
+                <button id="btn-live-man-save" class="tm-btn tm-btn--sm tm-btn--primary">Save Profile</button>
+                <button id="btn-live-man-cancel" class="tm-btn tm-btn--sm">Cancel</button>
+              </div>
+            </div>
             <div class="fs-btn-row" style="margin-top:4px;">
               <button id="btn-live-export-profiles" class="tm-btn tm-btn--sm">Export</button>
               <button id="btn-live-import-profiles" class="tm-btn tm-btn--sm">Import</button>

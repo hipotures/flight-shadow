@@ -1709,6 +1709,58 @@ async function boot() {
         if (p) applyObserverProfile(p);
       });
     }
+    if ($('btn-live-manual-profile') && $('live-manual-form')) {
+      $('btn-live-manual-profile').addEventListener('click', () => {
+        const form = $('live-manual-form');
+        form.hidden = !form.hidden;
+        if (!form.hidden && liveSky.activeProfile) {
+          $('live-man-lat').value = liveSky.activeProfile.lat_deg.toFixed(5);
+          $('live-man-lon').value = liveSky.activeProfile.lon_deg.toFixed(5);
+          $('live-man-elev').value = Math.round(liveSky.activeProfile.elevation_m || 0);
+          $('live-man-agl').value = (liveSky.activeProfile.height_above_ground_m || 1.7).toFixed(1);
+        }
+      });
+      $('btn-live-man-cancel').addEventListener('click', () => {
+        $('live-manual-form').hidden = true;
+      });
+      $('btn-live-man-save').addEventListener('click', async () => {
+        const name = ($('live-man-name').value || '').trim() || 'Custom Observer';
+        const lat = Number($('live-man-lat').value);
+        const lon = Number($('live-man-lon').value);
+        const elev = Number($('live-man-elev').value || 0);
+        const agl = Number($('live-man-agl').value || 1.7);
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+          alert('Enter valid WGS84 coordinates: Lat [-90, 90], Lon [-180, 180].');
+          return;
+        }
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'custom';
+        const prof = {
+          id: `manual-${slug}-${Date.now().toString(36).slice(-4)}`,
+          name,
+          lat_deg: lat,
+          lon_deg: lon,
+          elevation_m: Number.isFinite(elev) ? elev : 0,
+          elevation_datum: 'MSL_ORTHOMETRIC',
+          height_above_ground_m: Number.isFinite(agl) ? Math.max(0, agl) : 1.7,
+          default_heading_deg: 0.0,
+          landmarks: [],
+          source: 'manual',
+        };
+        const r = await fetch('/api/v1/observer-profiles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(prof),
+        });
+        if (r.ok) {
+          $('live-manual-form').hidden = true;
+          $('live-man-name').value = '';
+          await loadObserverProfiles(prof.id);
+        } else {
+          const err = await r.text();
+          alert(`Could not save profile: ${err}`);
+        }
+      });
+    }
     if ($('btn-live-phone-gps')) {
       $('btn-live-phone-gps').addEventListener('click', () => {
         if (!navigator.geolocation) {
