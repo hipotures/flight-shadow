@@ -10,9 +10,9 @@ FlightShadow is a visual exploration instrument, not a flight simulator, an air 
 
 ## Project status
 
-**Milestones M0, M1, M2, and M3 (software + automated VR simulation) implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server` with compact `FSB1` binary tracks), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). Physical Meta Quest 3 headset sign-off remains pending on-device verification.
+**Milestones M0, M1, M2, M3, and M3.1 (physical headset feedback refinements) implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server` with compact `FSB1` binary tracks), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). Second on-device Meta Quest 3 verification of M3.1 refinements is pending.
 
-See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](docs/m2-validation.md) (M2), [docs/vr-quest3.md](docs/vr-quest3.md) (M3), and [docs/live-sky.md](docs/live-sky.md) (planned M5 Live Sky Mixed Reality).
+See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](docs/m2-validation.md) (M2), [docs/vr-quest3.md](docs/vr-quest3.md) (M3), [docs/m3.1-headset-feedback.md](docs/m3.1-headset-feedback.md) (M3.1), and [docs/live-sky.md](docs/live-sky.md) (planned M5 Live Sky Mixed Reality).
 
 ## Workspace layout
 
@@ -62,6 +62,7 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [M0 & M1 benchmarks and schema decisions](docs/benchmarks.md)
 - [M2 desktop visualization validation and screenshots](docs/m2-validation.md)
 - [M3 Meta Quest 3 WebXR integration and acceptance checklist](docs/vr-quest3.md)
+- [M3.1 physical Quest 3 feedback, root-cause analysis, and visual styles](docs/m3.1-headset-feedback.md)
 - [M5 Live Sky & Georeferenced Mixed Reality design](docs/live-sky.md)
 - [Agent contribution instructions](AGENTS.md)
 

@@ -344,3 +344,24 @@ a-scene {
   right: 14px !important;
   bottom: 14px !important;
 }
+
+.fs-coverage {
+  font-size: 0.68rem;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(30, 41, 59, 0.85);
+  color: #94a3b8;
+  border: 1px solid rgba(120, 152, 196, 0.28);
+}
+
+.fs-coverage--warn {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.65);
+}
+
+.fs-btn-warn {
+  border-color: rgba(251, 191, 36, 0.7) !important;
+  color: #fde68a !important;
+  background: rgba(251, 191, 36, 0.18) !important;
+}

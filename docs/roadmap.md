@@ -47,7 +47,18 @@ See [vr-quest3.md](vr-quest3.md) for controller mappings, 72 Hz adaptive quality
 - [x] Implement headset-only airport search keyboard, teleportation, UTC date selection, free comfort navigation (strafe, `±30°` snap-turn, elevator), 1-hand diorama grab, and 2-hand world scaling.
 - [x] Map interval movement, independent exposure resizing, and two-hand time/exposure sculpting to Meta Quest 3 Touch Plus controllers.
 - [x] Add 72 Hz (`13.9 ms`) performance instrumentation, adaptive/manual VR quality presets, and documented local HTTPS reverse proxy setup (`scripts/run-https-proxy.sh`).
-- [ ] Complete physical Meta Quest 3 acceptance checklist on the target headset (stereo 72 Hz frame timing and optical comfort).
+- [x] Complete initial physical Meta Quest 3 headset test (HTTPS, WebXR, controllers, playback, selection, panels verified; feedback captured in M3.1).
+
+## M3.1 — Physical Headset Feedback, UX Refinement & Visual Improvements (Implemented; pending second Quest 3 test)
+
+See [m3.1-headset-feedback.md](m3.1-headset-feedback.md) for physical-headset observations, P0 root-cause analysis, comparative style benchmarks, and the next on-device Quest 3 checklist.
+
+- [x] **P0 Ray alignment**: Single world-space interaction ray per controller aligned to WebXR `targetRaySpace` (VRiemann `rayOf` pattern) with 3D hit reticle and zero panel penetration.
+- [x] **P0 Curved-Earth altitude**: Separate WGS84 surface curvature (`aSurfaceY`) from relative altitude (`position.y`) so vertical lift never amplifies Earth curvature underground; project ground context onto the curved ellipsoid; add Rust + browser regression tests.
+- [x] **P1 Spatial panel manipulation & layout**: Independent remote ray-based panel grabbing via header bar, persistent/resettable layout, pitch-aware `A` recentering, and zero-overlap VR Control Deck layout.
+- [x] **P1 Comfort navigation**: Smooth velocity damping, deadzone, configurable speed (`0.5× / 1× / 1.8×`), `Snap 30° / Snap 45° / Smooth Turn`, and toggleable `Floor Lock`.
+- [x] **P1 Visuals & context**: Four GPU-batched trajectory styles (`Fine Lines`, `Luminous Ribbons`, `Flowing Streams`, `Spatial Tubes`) with configurable width, directional luminous comet aircraft markers, toggleable curved WGS84 geographic context + labeled OurAirports runways, world-space selected-flight callout sprite + haptics, and explicit `Loaded Window` vs. `Exposure` coverage warning + 1-click expansion.
+- [ ] Complete second physical Meta Quest 3 verification checklist on the target headset.
 
 ## M4 — Multiresolution flow and larger archives
 

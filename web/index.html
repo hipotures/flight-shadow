@@ -25,8 +25,10 @@
     <a-entity id="panels"></a-entity>
     <a-entity id="rig" position="0 0 0">
       <a-entity id="cam" camera="near: 0.1; far: 6000; fov: 54" position="0 22 48"></a-entity>
-      <a-entity id="lc" laser-controls="hand: left"></a-entity>
-      <a-entity id="rc" laser-controls="hand: right"></a-entity>
+      <!-- Keep laser-controls so A-Frame populates WebXR targetRaySpace into raycaster.data,
+           but disable A-Frame's built-in white line so our single world-space interaction ray is rendered. -->
+      <a-entity id="lc" laser-controls="hand: left" raycaster="showLine: false; enabled: false" line="visible: false"></a-entity>
+      <a-entity id="rc" laser-controls="hand: right" raycaster="showLine: false; enabled: false" line="visible: false"></a-entity>
     </a-entity>
   </a-scene>
 
@@ -136,8 +138,29 @@
             </div>
           </div>
 
+          <div class="fs-grid-2">
+            <div>
+              <label class="fs-label" for="style-select">Trail Style</label>
+              <select id="style-select" class="tm-select fs-select">
+                <option value="lines">Fine Lines</option>
+                <option value="ribbons" selected>Luminous Ribbons</option>
+                <option value="streams">Flowing Streams</option>
+                <option value="tubes">Spatial Tubes</option>
+              </select>
+            </div>
+            <div>
+              <label class="fs-label" for="width-slider">Trail Width <span class="fs-mono" id="width-val">0.34 km</span></label>
+              <input id="width-slider" class="fs-range" type="range" min="0.08" max="1.20" step="0.02" value="0.34">
+            </div>
+          </div>
+
+          <div class="fs-label-row">
+            <label class="fs-label" for="context-toggle">Geographic Context (Curved WGS84)</label>
+            <input id="context-toggle" type="checkbox" checked>
+          </div>
+
           <div class="fs-slider-row">
-            <label class="fs-label" for="intensity-slider">Luminance <span class="fs-mono" id="intensity-val">1.0×</span></label>
+            <label class="fs-label" for="intensity-slider">Luminance <span class="fs-mono" id="intensity-val">1.15×</span></label>
             <input id="intensity-slider" class="fs-range" type="range" min="0.3" max="2.6" step="0.05" value="1.15">
           </div>
           <div class="fs-slider-row">
@@ -246,6 +269,8 @@
               Exposure <span class="fs-mono fs-accent" id="exposure-val">60 min</span>
             </label>
             <input id="exposure-slider" class="fs-range fs-range--exposure" type="range" min="1" max="1440" step="1" value="60">
+            <span id="coverage-pill" class="fs-coverage fs-mono">Loaded: 1h</span>
+            <button id="btn-expand-window" class="tm-btn tm-btn--sm fs-btn-warn" hidden>Expand Window</button>
           </div>
         </div>
 

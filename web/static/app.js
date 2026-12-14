@@ -1,4 +1,4 @@
-// FlightShadow M2 desktop visualization application controller.
+// FlightShadow desktop & WebXR visualization application controller.
 
 import {
   fetchAirportDetail,
@@ -11,6 +11,8 @@ import { haversineKm } from './geo.js';
 import { FlightShadowScene } from './scene.js';
 import { VrControllerManager } from './vr-controls.js';
 import { VrPanelRig } from './vr-panels.js';
+
+const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400];
 
 const state = {
   availability: [],
@@ -29,6 +31,9 @@ const state = {
   playing: true,
   staticMode: false,
   colorMode: 0,
+  trailStyle: 'ribbons',
+  trailWidthKm: 0.34,
+  contextVisible: true,
   intensity: 1.15,
   dataset: null,
   lastApiStats: null,
@@ -45,7 +50,6 @@ let scene = null;
 let vrPanels = null;
 let vrControls = null;
 
-// DOM references
 const $ = (id) => document.getElementById(id);
 
 function formatUtcTimestamp(ms) {
@@ -62,6 +66,13 @@ function formatUtcTimestamp(ms) {
 function formatHm(ms) {
   const d = new Date(ms);
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+function formatDurationShort(sec) {
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m`;
+  const h = min / 60;
+  return `${Number.isInteger(h) ? h : h.toFixed(1)}h`;
 }
 
 function formatExposure(sec) {
@@ -85,6 +96,43 @@ function getWindowBoundsMs() {
   return { startMs, endMs };
 }
 
+function getCoverageStatus() {
+  const { startMs, endMs } = getWindowBoundsMs();
+  const loadedSpanSec = Math.max(1, (endMs - startMs) / 1000);
+  const exceedsLoaded = !state.staticMode && state.exposureSec > loadedSpanSec + 60;
+  let suggestedSec = 86400;
+  for (const p of WINDOW_PRESETS_SEC) {
+    if (p >= state.exposureSec) {
+      suggestedSec = p;
+      break;
+    }
+  }
+  return {
+    loadedSpanSec,
+    loadedWidthLabel: formatDurationShort(loadedSpanSec),
+    loadedLabel: `${formatHm(startMs)}–${formatHm(endMs)} (${formatDurationShort(loadedSpanSec)})`,
+    exceedsLoaded,
+    suggestedSec,
+    suggestedLabel: formatDurationShort(suggestedSec),
+  };
+}
+
+function updateCoverageIndicator() {
+  const cov = getCoverageStatus();
+  const pill = $('coverage-pill');
+  const btn = $('btn-expand-window');
+  if (pill) {
+    pill.textContent = cov.exceedsLoaded
+      ? `⚠ Loaded: ${cov.loadedWidthLabel} < Exp`
+      : `Loaded: ${cov.loadedWidthLabel}`;
+    pill.classList.toggle('fs-coverage--warn', cov.exceedsLoaded);
+  }
+  if (btn) {
+    btn.hidden = !cov.exceedsLoaded;
+    btn.textContent = `Expand to ${cov.suggestedLabel}`;
+  }
+}
+
 function setLoading(visible, text = 'Loading trajectories…') {
   const pill = $('loading-pill');
   pill.textContent = text;
@@ -102,6 +150,7 @@ function updateClockAndScrubber() {
   $('clock-utc').textContent = state.staticMode
     ? `${formatHm(startMs)}–${formatHm(endMs)} UTC`
     : formatUtcTimestamp(startMs + state.playheadSec * 1000);
+  updateCoverageIndicator();
 }
 
 function updateStatsPanel() {
@@ -115,7 +164,7 @@ function updateStatsPanel() {
   if (state.lastApiStats) {
     const kb = (state.lastApiStats.payloadBytes / 1024).toFixed(1);
     const gpuMb = state.lastGpuStats ? (state.lastGpuStats.gpuBytes / (1024 * 1024)).toFixed(1) : '0.0';
-    $('stat-net').textContent = `API ${state.lastApiStats.fetchMs.toFixed(0)}ms · ${kb} KB · GPU ${gpuMb} MB · ${m.drawCalls} calls`;
+    $('stat-net').textContent = `API ${state.lastApiStats.fetchMs.toFixed(0)}ms · ${kb} KB · GPU ${gpuMb} MB · ${m.effectiveTrailStyle} · ${m.drawCalls} calls`;
   }
 }
 
@@ -177,7 +226,6 @@ async function loadRegionalTracks() {
       limitHit: ds.limitHit,
     };
 
-    // Place playhead at the end of the loaded window so the fountain is immediately rich on load
     const spanSec = Math.max(1, (endMs - startMs) / 1000);
     state.playheadSec = spanSec;
     state.lastGpuStats = scene.setRegionalDataset(ds);
@@ -191,6 +239,7 @@ async function loadRegionalTracks() {
     });
     updateClockAndScrubber();
     updateStatsPanel();
+    if (vrPanels) vrPanels.markDirty();
   } catch (err) {
     if (err.name !== 'AbortError') {
       console.error(err);
@@ -207,10 +256,14 @@ async function handleSelectSegment(segIdx, segMeta) {
   state.abortSegment = new AbortController();
 
   scene.setSelectedSegmentIndex(segIdx);
+  // Immediate visual confirmation right at the selected trajectory before network detail returns
+  const quickTitle = segMeta.callsign || segMeta.icao.toUpperCase();
+  scene.setSelectedCallout(quickTitle, `${segMeta.icao.toUpperCase()} · ${segMeta.count} pts`);
+
   const panel = $('inspector-panel');
   const body = $('inspector-body');
   panel.hidden = false;
-  body.textContent = `Loading full route for ${segMeta.callsign || segMeta.icao}…`;
+  body.textContent = `Loading full route for ${quickTitle}…`;
 
   try {
     const { data, latencyMs } = await fetchSegmentDetail(segMeta.id, state.abortSegment.signal);
@@ -218,6 +271,7 @@ async function handleSelectSegment(segIdx, segMeta) {
     scene.setSelectedFullRoute(data.segment);
 
     let maxDist = 0;
+    let maxAltFt = null;
     if (state.airport && data.segment.points) {
       for (const p of data.segment.points) {
         const d = haversineKm(
@@ -227,6 +281,8 @@ async function handleSelectSegment(segIdx, segMeta) {
           p.longitude_e6 * 1e-6
         );
         if (d > maxDist) maxDist = d;
+        const a = p.baro_alt_ft ?? p.geom_alt_ft;
+        if (a != null && (maxAltFt == null || a > maxAltFt)) maxAltFt = a;
       }
     }
 
@@ -238,6 +294,10 @@ async function handleSelectSegment(segIdx, segMeta) {
     if (data.coverage_disclosure?.touches_dataset_start) partial.push('start boundary');
     if (data.coverage_disclosure?.touches_dataset_end) partial.push('end boundary');
     const coverageNote = partial.length > 0 ? `Partial (touches ${partial.join(' & ')})` : 'Complete within imported day';
+
+    const calloutTitle = cs !== '—' ? cs : data.segment.aircraft_id.toUpperCase();
+    const calloutSub = `${ac.aircraft_type || data.segment.aircraft_id.toUpperCase()} · ${maxAltFt != null ? Math.round(maxAltFt).toLocaleString() + ' ft' : 'GND'} · ${maxDist.toFixed(0)} km`;
+    scene.setSelectedCallout(calloutTitle, calloutSub);
 
     const inspectorText = [
       `Callsign: ${cs}`,
@@ -271,8 +331,15 @@ function clearSelection() {
   $('inspector-panel').hidden = true;
 }
 
+function expandWindowToExposure() {
+  const cov = getCoverageStatus();
+  if (!cov.exceedsLoaded) return;
+  state.windowWidthSec = cov.suggestedSec;
+  $('window-width-select').value = String(cov.suggestedSec);
+  loadRegionalTracks();
+}
+
 function bindUiEvents() {
-  // Collapse panel toggle + H hotkey
   const togglePanel = () => {
     const panel = $('control-panel');
     const collapsed = panel.classList.toggle('is-collapsed');
@@ -280,12 +347,10 @@ function bindUiEvents() {
   };
   $('btn-toggle-panel').addEventListener('click', togglePanel);
 
-  // Airport quick presets
   document.querySelectorAll('[data-preset-airport]').forEach((btn) => {
     btn.addEventListener('click', () => selectAirport(btn.dataset.presetAirport));
   });
 
-  // Debounced airport search
   let searchTimer = null;
   const searchInput = $('airport-search');
   const dropdown = $('airport-results');
@@ -335,7 +400,6 @@ function bindUiEvents() {
     }
   });
 
-  // Date, radius, window width, window start
   $('date-select').addEventListener('change', (e) => {
     state.dayUtc = e.target.value;
     loadRegionalTracks();
@@ -362,7 +426,6 @@ function bindUiEvents() {
   });
   startSlider.addEventListener('change', () => loadRegionalTracks());
 
-  // Altitude filters
   $('btn-apply-filter').addEventListener('click', () => {
     const minV = $('min-alt-input').value.trim();
     const maxV = $('max-alt-input').value.trim();
@@ -371,7 +434,6 @@ function bindUiEvents() {
     loadRegionalTracks();
   });
 
-  // Shader controls (0-latency local GPU uniforms)
   $('mode-select').addEventListener('change', (e) => {
     state.staticMode = e.target.value === 'static';
     scene.setTemporalParams({ staticMode: state.staticMode });
@@ -381,6 +443,25 @@ function bindUiEvents() {
   $('color-select').addEventListener('change', (e) => {
     state.colorMode = Number(e.target.value);
     scene.setTemporalParams({ colorMode: state.colorMode });
+  });
+
+  $('style-select').addEventListener('change', (e) => {
+    state.trailStyle = e.target.value;
+    state.lastGpuStats = scene.setTrailStyle(state.trailStyle);
+    updateStatsPanel();
+    if (vrPanels) vrPanels.markDirty();
+  });
+
+  $('width-slider').addEventListener('input', (e) => {
+    state.trailWidthKm = Number(e.target.value);
+    $('width-val').textContent = `${state.trailWidthKm.toFixed(2)} km`;
+    scene.setTrailWidth(state.trailWidthKm);
+  });
+
+  $('context-toggle').addEventListener('change', (e) => {
+    state.contextVisible = e.target.checked;
+    scene.setContextVisible(state.contextVisible);
+    if (vrPanels) vrPanels.markDirty();
   });
 
   $('intensity-slider').addEventListener('input', (e) => {
@@ -407,7 +488,6 @@ function bindUiEvents() {
     scene.setSpatialScale(s);
   });
 
-  // Camera presets & VR quality
   document.querySelectorAll('[data-cam]').forEach((btn) => {
     btn.addEventListener('click', () => scene.setCameraPreset(btn.dataset.cam, state.radiusKm));
   });
@@ -421,7 +501,6 @@ function bindUiEvents() {
     state.vrPreview = !state.vrPreview;
     if (state.vrPreview) {
       vrControls.onEnterVr();
-      // Keep desktop orbit camera centered on the room-scale VR diorama + spatial panels
       scene.orbitTarget.set(0, 1.15, -1.6);
       scene.orbitYaw = 0.0;
       scene.orbitPitch = 0.14;
@@ -436,7 +515,6 @@ function bindUiEvents() {
     }
   });
 
-  // Playback, speed, playhead scrubber, and independent exposure slider
   $('btn-play').addEventListener('click', () => {
     state.playing = !state.playing;
     $('btn-play').textContent = state.playing ? 'Pause' : 'Play';
@@ -456,15 +534,16 @@ function bindUiEvents() {
     state.exposureSec = Number(e.target.value) * 60;
     $('exposure-val').textContent = formatExposure(state.exposureSec);
     scene.setTemporalParams({ exposureSec: state.exposureSec });
+    updateCoverageIndicator();
   });
 
-  // Inspector actions
+  $('btn-expand-window').addEventListener('click', expandWindowToExposure);
+
   $('btn-clear-selection').addEventListener('click', clearSelection);
   $('btn-zoom-route').addEventListener('click', () => {
     scene.setCameraPreset('route', state.radiusKm);
   });
 
-  // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.code === 'Space') {
@@ -492,6 +571,8 @@ async function boot() {
     const vrActions = {
       getState: () => state,
       getWindowBoundsMs,
+      getCoverageStatus,
+      expandWindowToExposure,
       getMetrics: () => ({
         api: state.lastApiStats,
         gpu: state.lastGpuStats,
@@ -554,6 +635,7 @@ async function boot() {
         $('exposure-slider').value = String(Math.round(state.exposureSec / 60));
         $('exposure-val').textContent = formatExposure(state.exposureSec);
         scene.setTemporalParams({ exposureSec: state.exposureSec });
+        updateCoverageIndicator();
       },
       setStaticMode: (isStatic) => {
         state.staticMode = isStatic;
@@ -571,6 +653,26 @@ async function boot() {
         $('color-select').value = String(state.colorMode);
         scene.setTemporalParams({ colorMode: state.colorMode });
         if (vrPanels) vrPanels.markDirty();
+      },
+      getTrailStyle: () => scene.trailStyle,
+      setTrailStyle: (st) => {
+        state.trailStyle = st;
+        $('style-select').value = st;
+        state.lastGpuStats = scene.setTrailStyle(st);
+        updateStatsPanel();
+        if (vrPanels) vrPanels.markDirty();
+      },
+      stepTrailWidth: (delta) => {
+        state.trailWidthKm = Math.max(0.08, Math.min(1.2, state.trailWidthKm + delta));
+        $('width-slider').value = String(state.trailWidthKm);
+        $('width-val').textContent = `${state.trailWidthKm.toFixed(2)} km`;
+        scene.setTrailWidth(state.trailWidthKm);
+      },
+      getContextVisible: () => scene.contextVisible,
+      toggleContextVisible: () => {
+        state.contextVisible = !state.contextVisible;
+        $('context-toggle').checked = state.contextVisible;
+        scene.setContextVisible(state.contextVisible);
       },
       stepWorldScale: (mult) => {
         const cur = worldEl.object3D.scale.x;
@@ -594,6 +696,21 @@ async function boot() {
         scene.setQualityPreset(preset);
         $('quality-select').value = preset;
       },
+      getNavSettings: () => vrControls.navSettings,
+      cycleTurnMode: () => {
+        const order = ['snap30', 'snap45', 'smooth'];
+        const i = order.indexOf(vrControls.navSettings.turnMode);
+        vrControls.navSettings.turnMode = order[(i + 1) % order.length];
+      },
+      cycleMoveSensitivity: () => {
+        const order = [0.5, 1.0, 1.8];
+        const i = order.indexOf(vrControls.navSettings.moveSensitivity);
+        vrControls.navSettings.moveSensitivity = order[(i + 1) % order.length];
+      },
+      toggleFloorLock: () => {
+        vrControls.navSettings.floorLock = !vrControls.navSettings.floorLock;
+      },
+      resetPanelLayout: () => vrPanels && vrPanels.resetLayout(),
       recenter: () => vrControls && vrControls.recenterPanels(),
       exitVr: () => {
         if (sceneEl.is('vr-mode')) sceneEl.exitVR();
@@ -621,7 +738,6 @@ async function boot() {
       vrActions
     );
 
-    // Register A-Frame tick component (VRiemann pattern)
     let statsAccum = 0;
     window.AFRAME.registerComponent('fs-tick', {
       tick: function (_time, dtMs) {
@@ -656,7 +772,6 @@ async function boot() {
 
     bindUiEvents();
 
-    // Expose programmatic hook for reproducible headless benchmarking, VR simulation & screenshots
     window.__FS_APP__ = {
       state,
       scene,
@@ -681,10 +796,28 @@ async function boot() {
           state.windowWidthSec = cfg.windowWidthSec;
           $('window-width-select').value = String(cfg.windowWidthSec);
         }
+        if (cfg.trailStyle != null) {
+          state.trailStyle = cfg.trailStyle;
+          $('style-select').value = cfg.trailStyle;
+          scene.trailStyle = cfg.trailStyle;
+        }
+        if (cfg.trailWidthKm != null) {
+          state.trailWidthKm = cfg.trailWidthKm;
+          $('width-slider').value = String(cfg.trailWidthKm);
+          $('width-val').textContent = `${cfg.trailWidthKm.toFixed(2)} km`;
+          scene.setTrailWidth(cfg.trailWidthKm);
+        }
+        if (cfg.contextVisible != null) {
+          state.contextVisible = cfg.contextVisible;
+          $('context-toggle').checked = cfg.contextVisible;
+          scene.setContextVisible(cfg.contextVisible);
+        }
         if (cfg.airport) {
           await selectAirport(cfg.airport, true);
         } else if (cfg.reload) {
           await loadRegionalTracks();
+        } else if (cfg.trailStyle != null) {
+          state.lastGpuStats = scene.setTrailStyle(cfg.trailStyle);
         }
         if (cfg.playing != null) {
           state.playing = cfg.playing;
@@ -739,13 +872,11 @@ async function boot() {
       }),
     };
 
-    // 1. Load imported UTC date availability
     try {
       const avail = await fetchAvailability();
       state.availability = avail.days || [];
       const sel = $('date-select');
       sel.innerHTML = '';
-      // Filter to full/significant days first, keep all available dates selectable
       for (const d of state.availability) {
         const opt = document.createElement('option');
         opt.value = d.day_utc;
@@ -760,7 +891,6 @@ async function boot() {
       console.error('Availability error:', err);
     }
 
-    // 2. Default teleport to Krakow Airport (EPKK) per docs/vision.md success criterion
     await selectAirport('EPKK', true);
   };
 

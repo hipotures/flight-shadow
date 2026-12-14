@@ -1,17 +1,82 @@
 // Batched GPU WebGL renderer and desktop/WebXR-compatible camera controller for FlightShadow.
 // Follows VRiemann's A-Frame + Three.js BufferGeometry + ShaderMaterial pattern.
+// M3.1: Curved-Earth altitude separation, 4 trajectory rendering styles (lines, ribbons,
+// streams, tubes), directional comet aircraft markers, toggleable curved geographic context,
+// and world-space selected-flight callout sprite.
 
 import { FEET_TO_METERS, LocalEnuFrame } from './geo.js';
 import {
   HEAD_FRAGMENT_SHADER,
   HEAD_VERTEX_SHADER,
+  RIBBON_FRAGMENT_SHADER,
+  RIBBON_VERTEX_SHADER,
   ROUTE_FRAGMENT_SHADER,
   ROUTE_VERTEX_SHADER,
   TRAIL_FRAGMENT_SHADER,
   TRAIL_VERTEX_SHADER,
+  TUBE_FRAGMENT_SHADER,
+  TUBE_VERTEX_SHADER,
 } from './shaders.js';
 
 const MAX_ACTIVE_HEADS = 16384;
+const CORNER_TEMPLATE = [
+  [-1.0, -0.5],
+  [-1.0, 0.5],
+  [0.35, -0.5],
+  [0.35, 0.5],
+];
+
+function makeLabelSprite(THREE, text, subtext, opts = {}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = opts.width || 384;
+  canvas.height = opts.height || 112;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (opts.pill) {
+    ctx.fillStyle = opts.bg || 'rgba(7, 12, 22, 0.88)';
+    ctx.strokeStyle = opts.border || 'rgba(251, 191, 36, 0.85)';
+    ctx.lineWidth = 3;
+    const r = 12;
+    const w = canvas.width - 8;
+    const h = canvas.height - 8;
+    ctx.beginPath();
+    ctx.moveTo(4 + r, 4);
+    ctx.arcTo(4 + w, 4, 4 + w, 4 + h, r);
+    ctx.arcTo(4 + w, 4 + h, 4, 4 + h, r);
+    ctx.arcTo(4, 4 + h, 4, 4, r);
+    ctx.arcTo(4, 4, 4 + w, 4, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${opts.fontSize || 34}px "IBM Plex Mono", ui-monospace, monospace`;
+  ctx.fillStyle = opts.color || '#fef08a';
+  ctx.fillText(text, canvas.width / 2, subtext ? canvas.height * 0.36 : canvas.height * 0.5);
+
+  if (subtext) {
+    ctx.font = `500 ${opts.subSize || 22}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.fillStyle = opts.subColor || '#cbd5e1';
+    ctx.fillText(subtext, canvas.width / 2, canvas.height * 0.72);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    depthTest: opts.depthTest ?? true,
+    toneMapped: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.userData._canvas = canvas;
+  sprite.userData._tex = tex;
+  return sprite;
+}
 
 export class FlightShadowScene {
   constructor(sceneEl, worldEl, rigEl, camEl, onSelectSegment) {
@@ -29,6 +94,14 @@ export class FlightShadowScene {
     this.refGroup.name = 'airport-reference';
     this.worldObj.add(this.refGroup);
 
+    this.contextGroup = new this.THREE.Group();
+    this.contextGroup.name = 'geographic-context';
+    this.refGroup.add(this.contextGroup);
+
+    this.runwayGroup = new this.THREE.Group();
+    this.runwayGroup.name = 'airport-runways';
+    this.refGroup.add(this.runwayGroup);
+
     this.tracksGroup = new this.THREE.Group();
     this.tracksGroup.name = 'trajectories';
     this.worldObj.add(this.tracksGroup);
@@ -36,25 +109,34 @@ export class FlightShadowScene {
     // Current state
     this.frame = null; // LocalEnuFrame
     this.dataset = null;
-    this.sceneCoords = null; // Float32Array [x, y, z] per dataset point (in km)
+    // Float32Array [eastKm, altAboveSurfaceKm, southKm, surfaceCurvatureYKm] per point
+    this.sceneCoords = null;
     this.trailMesh = null;
     this.routeMesh = null;
     this.selectedSegIdx = -1;
+    this.selectionSprite = null;
+    this.lastSelectedWorldPos = new this.THREE.Vector3();
 
     // Render parameters
-    this.verticalScale = 2.5; // Slight vertical lift makes airport fountains legible in 3D
+    this.verticalScale = 2.5;
     this.playheadSec = 3600;
     this.exposureSec = 3600;
     this.gamma = 1.6;
     this.staticMode = false;
-    this.intensity = 1.0;
+    this.intensity = 1.15;
     this.colorMode = 0; // 0 = flow, 1 = altitude, 2 = age
+    this.trailStyle = 'ribbons'; // 'lines' | 'ribbons' | 'streams' | 'tubes'
+    this.effectiveTrailStyle = 'ribbons';
+    this.trailWidthKm = 0.34;
+    this.contextVisible = true;
     this.qualityPreset = 'auto';
     this.vertexStride = 1;
     this.adaptiveLowCount = 0;
     this.adaptiveHighCount = 0;
+    this.animTimeSec = 0;
+    this.lastBuildStats = { vertexCount: 0, gpuBytes: 0, buildMs: 0, style: 'ribbons' };
 
-    // Desktop orbit camera state (operates on #rig & #cam without breaking WebXR)
+    // Desktop orbit camera state
     this.orbitTarget = new this.THREE.Vector3(0, 1.5, 0);
     this.orbitYaw = 0.55;
     this.orbitPitch = 0.48;
@@ -62,7 +144,7 @@ export class FlightShadowScene {
     this.spatialScale = 1.0;
     this.keys = new Set();
 
-    // Pre-allocated moving aircraft head particles (single GPU draw call)
+    // Pre-allocated directional luminous comet head markers (single GPU draw call)
     this._initHeads();
     this._initDesktopControls();
 
@@ -73,20 +155,45 @@ export class FlightShadowScene {
 
   _initHeads() {
     const THREE = this.THREE;
-    this.headPos = new Float32Array(MAX_ACTIVE_HEADS * 3);
-    this.headAlt = new Float32Array(MAX_ACTIVE_HEADS);
-    this.headVr = new Float32Array(MAX_ACTIVE_HEADS);
-    this.headGnd = new Float32Array(MAX_ACTIVE_HEADS);
-    this.headSel = new Float32Array(MAX_ACTIVE_HEADS);
+    const vMax = MAX_ACTIVE_HEADS * 4;
+    this.headPos = new Float32Array(vMax * 3);
+    this.headSurfY = new Float32Array(vMax);
+    this.headDir = new Float32Array(vMax * 3);
+    this.headCorner = new Float32Array(vMax * 2);
+    this.headAlt = new Float32Array(vMax);
+    this.headVr = new Float32Array(vMax);
+    this.headGnd = new Float32Array(vMax);
+    this.headSel = new Float32Array(vMax);
+    this.headCenter = new Float32Array(MAX_ACTIVE_HEADS * 4); // [x, altAboveSurf, z, surfY]
     this.headSegMap = new Int32Array(MAX_ACTIVE_HEADS);
     this.activeHeadCount = 0;
 
+    const indices = new Uint32Array(MAX_ACTIVE_HEADS * 6);
+    for (let i = 0; i < MAX_ACTIVE_HEADS; i++) {
+      const vb = i * 4;
+      for (let c = 0; c < 4; c++) {
+        this.headCorner[(vb + c) * 2] = CORNER_TEMPLATE[c][0];
+        this.headCorner[(vb + c) * 2 + 1] = CORNER_TEMPLATE[c][1];
+      }
+      const ib = i * 6;
+      indices[ib] = vb;
+      indices[ib + 1] = vb + 1;
+      indices[ib + 2] = vb + 2;
+      indices[ib + 3] = vb + 2;
+      indices[ib + 4] = vb + 1;
+      indices[ib + 5] = vb + 3;
+    }
+
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(this.headPos, 3).setUsage(THREE.DynamicDrawUsage));
+    geom.setAttribute('aSurfaceY', new THREE.BufferAttribute(this.headSurfY, 1).setUsage(THREE.DynamicDrawUsage));
+    geom.setAttribute('aDir', new THREE.BufferAttribute(this.headDir, 3).setUsage(THREE.DynamicDrawUsage));
+    geom.setAttribute('aCorner', new THREE.BufferAttribute(this.headCorner, 2));
     geom.setAttribute('aAltFt', new THREE.BufferAttribute(this.headAlt, 1).setUsage(THREE.DynamicDrawUsage));
     geom.setAttribute('aVrate', new THREE.BufferAttribute(this.headVr, 1).setUsage(THREE.DynamicDrawUsage));
     geom.setAttribute('aGround', new THREE.BufferAttribute(this.headGnd, 1).setUsage(THREE.DynamicDrawUsage));
     geom.setAttribute('aSelected', new THREE.BufferAttribute(this.headSel, 1).setUsage(THREE.DynamicDrawUsage));
+    geom.setIndex(new THREE.BufferAttribute(indices, 1));
     geom.setDrawRange(0, 0);
 
     this.headMat = new THREE.ShaderMaterial({
@@ -94,17 +201,18 @@ export class FlightShadowScene {
       fragmentShader: HEAD_FRAGMENT_SHADER,
       transparent: true,
       depthWrite: false,
+      side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       uniforms: {
         uVerticalScale: { value: this.verticalScale },
-        uPointSize: { value: 11.5 },
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uMarkerScale: { value: 0.72 },
+        uAnimTime: { value: 0 },
       },
     });
 
-    this.headPoints = new THREE.Points(geom, this.headMat);
-    this.headPoints.frustumCulled = false;
-    this.tracksGroup.add(this.headPoints);
+    this.headMesh = new THREE.Mesh(geom, this.headMat);
+    this.headMesh.frustumCulled = false;
+    this.tracksGroup.add(this.headMesh);
   }
 
   _initDesktopControls() {
@@ -197,13 +305,59 @@ export class FlightShadowScene {
 
   setVerticalScale(vScale) {
     this.verticalScale = Math.max(0.5, Math.min(8.0, vScale));
-    if (this.trailMesh) {
+    if (this.trailMesh && this.trailMesh.material.uniforms.uVerticalScale) {
       this.trailMesh.material.uniforms.uVerticalScale.value = this.verticalScale;
     }
-    if (this.routeMesh) {
+    if (this.routeMesh && this.routeMesh.material.uniforms.uVerticalScale) {
       this.routeMesh.material.uniforms.uVerticalScale.value = this.verticalScale;
     }
     this.headMat.uniforms.uVerticalScale.value = this.verticalScale;
+    this._updateSelectionSpritePosition();
+  }
+
+  setTrailWidth(widthKm) {
+    this.trailWidthKm = Math.max(0.08, Math.min(1.2, widthKm));
+    if (this.trailMesh && this.trailMesh.material.uniforms.uTrailWidth) {
+      this.trailMesh.material.uniforms.uTrailWidth.value = this.trailWidthKm;
+    }
+  }
+
+  setTrailStyle(style) {
+    const valid = ['lines', 'ribbons', 'streams', 'tubes'];
+    if (!valid.includes(style)) return this.lastBuildStats;
+    const prevEffective = this.effectiveTrailStyle;
+    this.trailStyle = style;
+    const nextEffective = this._resolveEffectiveTrailStyle();
+
+    // Switching between ribbons <-> streams only toggles a shader uniform (zero rebuild!)
+    if (
+      this.trailMesh &&
+      ((prevEffective === 'ribbons' && nextEffective === 'streams') ||
+        (prevEffective === 'streams' && nextEffective === 'ribbons'))
+    ) {
+      this.effectiveTrailStyle = nextEffective;
+      this.trailMesh.material.uniforms.uStreamMode.value = nextEffective === 'streams' ? 1.0 : 0.0;
+      this.lastBuildStats.style = nextEffective;
+      return this.lastBuildStats;
+    }
+
+    if (this.dataset) {
+      return this.setRegionalDataset(this.dataset);
+    }
+    this.effectiveTrailStyle = nextEffective;
+    return this.lastBuildStats;
+  }
+
+  _resolveEffectiveTrailStyle() {
+    if (this.qualityPreset === 'performance' && this.dataset && this.dataset.pointCount > 300000) {
+      return 'lines';
+    }
+    return this.trailStyle;
+  }
+
+  setContextVisible(vis) {
+    this.contextVisible = !!vis;
+    this.contextGroup.visible = this.contextVisible;
   }
 
   setCameraPreset(preset, radiusKm = 50) {
@@ -241,8 +395,6 @@ export class FlightShadowScene {
     const y = this.orbitTarget.y + r * Math.sin(this.orbitPitch);
     const z = this.orbitTarget.z + r * cosP * Math.cos(this.orbitYaw);
     camGroup.position.set(x, y, z);
-    // A-Frame's camera entity object3D is a THREE.Group whose child PerspectiveCamera faces -Z.
-    // Matrix4.lookAt(eye, target, up) uses camera convention (-Z toward target).
     const m = new THREE.Matrix4().lookAt(
       camGroup.position,
       this.orbitTarget,
@@ -251,92 +403,218 @@ export class FlightShadowScene {
     camGroup.quaternion.setFromRotationMatrix(m);
   }
 
+  _disposeGroup(group) {
+    while (group.children.length > 0) {
+      const child = group.children.pop();
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (child.material.map) child.material.map.dispose();
+        child.material.dispose();
+      }
+    }
+  }
+
   /**
-   * Build abstract airport anchor, glowing runway lines, concentric range rings,
-   * and cardinal ticks on the local tangent plane.
+   * Build abstract airport anchor, curved WGS84 reference ground surface,
+   * geodesic lat/lon grid, curved range rings, North indicator, and OurAirports runways.
    */
   setAirportReference(airport, runways, radiusKm) {
     const THREE = this.THREE;
-    while (this.refGroup.children.length > 0) {
-      const child = this.refGroup.children.pop();
-      if (child.geometry) child.geometry.dispose();
-      if (child.material) child.material.dispose();
-    }
+    this._disposeGroup(this.contextGroup);
+    this._disposeGroup(this.runwayGroup);
 
     const altM = (airport.elevation_ft ?? 0) * FEET_TO_METERS;
     this.frame = new LocalEnuFrame(airport.latitude_deg, airport.longitude_deg, altM);
+    const maxR = Math.max(radiusKm, 50);
+    const tmpA = [0, 0, 0];
+    const tmpB = [0, 0, 0];
 
-    // 1. Concentric range rings (10, 25, 50, 100 km)
-    const ringRadii = [10, 25, 50, 100].filter((r) => r <= Math.max(radiusKm, 50));
-    const ringPts = [];
-    const ringCols = [];
-    for (const r of ringRadii) {
-      const segs = 128;
-      const isMain = Math.abs(r - radiusKm) < 1;
-      const col = isMain ? [0.18, 0.42, 0.64] : [0.09, 0.18, 0.30];
-      for (let i = 0; i < segs; i++) {
-        const a0 = (i / segs) * Math.PI * 2;
-        const a1 = ((i + 1) / segs) * Math.PI * 2;
-        ringPts.push(
-          Math.cos(a0) * r, 0, Math.sin(a0) * r,
-          Math.cos(a1) * r, 0, Math.sin(a1) * r
-        );
-        ringCols.push(...col, ...col);
+    // 1. Curved translucent WGS84 reference ground disc (subdivided polar mesh)
+    const radialSteps = 12;
+    const angularSteps = 64;
+    const discPos = [];
+    const discIdx = [];
+    // Center vertex
+    discPos.push(0, -0.02, 0);
+    for (let ir = 1; ir <= radialSteps; ir++) {
+      const r = (ir / radialSteps) * maxR;
+      for (let ia = 0; ia < angularSteps; ia++) {
+        const ang = (ia / angularSteps) * Math.PI * 2;
+        const east = Math.cos(ang) * r;
+        const north = Math.sin(ang) * r;
+        this.frame.offsetToCurvedSurfaceKm(east, north, tmpA);
+        discPos.push(tmpA[0], tmpA[1] - 0.02, tmpA[2]);
       }
     }
-
-    // Subtle cardinal axis ticks (N-S, E-W)
-    const axisR = Math.max(radiusKm, 50);
-    const axisCol = [0.10, 0.22, 0.36];
-    const northCol = [0.24, 0.56, 0.85];
-    ringPts.push(
-      -axisR, 0, 0, axisR, 0, 0,
-      0, 0, 0, 0, 0, axisR,
-      0, 0, 0, 0, 0, -axisR
-    );
-    ringCols.push(
-      ...axisCol, ...axisCol,
-      ...axisCol, ...axisCol,
-      ...northCol, ...northCol
-    );
-
-    const gridGeom = new THREE.BufferGeometry();
-    gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(ringPts, 3));
-    gridGeom.setAttribute('color', new THREE.Float32BufferAttribute(ringCols, 3));
-    const gridLines = new THREE.LineSegments(
-      gridGeom,
-      new THREE.LineBasicMaterial({
-        vertexColors: true,
+    for (let ia = 0; ia < angularSteps; ia++) {
+      const next = (ia + 1) % angularSteps;
+      discIdx.push(0, 1 + ia, 1 + next);
+    }
+    for (let ir = 1; ir < radialSteps; ir++) {
+      const row0 = 1 + (ir - 1) * angularSteps;
+      const row1 = 1 + ir * angularSteps;
+      for (let ia = 0; ia < angularSteps; ia++) {
+        const next = (ia + 1) % angularSteps;
+        discIdx.push(row0 + ia, row1 + ia, row1 + next);
+        discIdx.push(row0 + ia, row1 + next, row0 + next);
+      }
+    }
+    const discGeom = new THREE.BufferGeometry();
+    discGeom.setAttribute('position', new THREE.Float32BufferAttribute(discPos, 3));
+    discGeom.setIndex(discIdx);
+    const discMesh = new THREE.Mesh(
+      discGeom,
+      new THREE.MeshBasicMaterial({
+        color: 0x06101f,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
         depthWrite: false,
       })
     );
-    this.refGroup.add(gridLines);
+    this.contextGroup.add(discMesh);
 
-    // 2. Airport origin beacon (subtle vertical pulse stem + ring)
-    const originGeom = new THREE.BufferGeometry();
-    originGeom.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute([0, 0, 0, 0, 1.2, 0], 3)
+    // 2. Curved concentric range rings (10, 25, 50, 100 km) & curved cardinal axes
+    const ringRadii = [10, 25, 50, 100].filter((r) => r <= maxR);
+    const gridPts = [];
+    const gridCols = [];
+    for (const r of ringRadii) {
+      const segs = 128;
+      const isMain = Math.abs(r - radiusKm) < 1;
+      const col = isMain ? [0.22, 0.48, 0.72] : [0.10, 0.21, 0.35];
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        this.frame.offsetToCurvedSurfaceKm(Math.cos(a0) * r, Math.sin(a0) * r, tmpA);
+        this.frame.offsetToCurvedSurfaceKm(Math.cos(a1) * r, Math.sin(a1) * r, tmpB);
+        gridPts.push(tmpA[0], tmpA[1], tmpA[2], tmpB[0], tmpB[1], tmpB[2]);
+        gridCols.push(...col, ...col);
+      }
+    }
+
+    // Curved cardinal axes (subdivided so they hug the WGS84 ellipsoid)
+    const axisSteps = 32;
+    const axisCol = [0.11, 0.24, 0.38];
+    const northCol = [0.28, 0.64, 0.94];
+    for (let i = 0; i < axisSteps; i++) {
+      const f0 = -1 + (2 * i) / axisSteps;
+      const f1 = -1 + (2 * (i + 1)) / axisSteps;
+      // E-W axis
+      this.frame.offsetToCurvedSurfaceKm(f0 * maxR, 0, tmpA);
+      this.frame.offsetToCurvedSurfaceKm(f1 * maxR, 0, tmpB);
+      gridPts.push(tmpA[0], tmpA[1], tmpA[2], tmpB[0], tmpB[1], tmpB[2]);
+      gridCols.push(...axisCol, ...axisCol);
+      // N-S axis (North half highlighted)
+      this.frame.offsetToCurvedSurfaceKm(0, f0 * maxR, tmpA);
+      this.frame.offsetToCurvedSurfaceKm(0, f1 * maxR, tmpB);
+      const nsCol = f0 >= 0 ? northCol : axisCol;
+      gridPts.push(tmpA[0], tmpA[1], tmpA[2], tmpB[0], tmpB[1], tmpB[2]);
+      gridCols.push(...nsCol, ...nsCol);
+    }
+
+    // Subtle geodesic latitude/longitude grid lines within maxR
+    const degStep = maxR >= 80 ? 0.5 : 0.25;
+    const latSpan = maxR / 111.132;
+    const lonSpan = maxR / (111.32 * Math.max(0.15, Math.cos((airport.latitude_deg * Math.PI) / 180)));
+    const latMin = Math.floor((airport.latitude_deg - latSpan) / degStep) * degStep;
+    const latMax = Math.ceil((airport.latitude_deg + latSpan) / degStep) * degStep;
+    const lonMin = Math.floor((airport.longitude_deg - lonSpan) / degStep) * degStep;
+    const lonMax = Math.ceil((airport.longitude_deg + lonSpan) / degStep) * degStep;
+    const geoCol = [0.07, 0.14, 0.24];
+
+    for (let lat = latMin; lat <= latMax + 1e-6; lat += degStep) {
+      const steps = 28;
+      for (let i = 0; i < steps; i++) {
+        const l0 = lonMin + ((lonMax - lonMin) * i) / steps;
+        const l1 = lonMin + ((lonMax - lonMin) * (i + 1)) / steps;
+        this.frame.toSceneKm(lat, l0, altM, tmpA);
+        this.frame.toSceneKm(lat, l1, altM, tmpB);
+        if (Math.hypot(tmpA[0], tmpA[2]) <= maxR && Math.hypot(tmpB[0], tmpB[2]) <= maxR) {
+          gridPts.push(tmpA[0], tmpA[1], tmpA[2], tmpB[0], tmpB[1], tmpB[2]);
+          gridCols.push(...geoCol, ...geoCol);
+        }
+      }
+    }
+    for (let lon = lonMin; lon <= lonMax + 1e-6; lon += degStep) {
+      const steps = 28;
+      for (let i = 0; i < steps; i++) {
+        const la0 = latMin + ((latMax - latMin) * i) / steps;
+        const la1 = latMin + ((latMax - latMin) * (i + 1)) / steps;
+        this.frame.toSceneKm(la0, lon, altM, tmpA);
+        this.frame.toSceneKm(la1, lon, altM, tmpB);
+        if (Math.hypot(tmpA[0], tmpA[2]) <= maxR && Math.hypot(tmpB[0], tmpB[2]) <= maxR) {
+          gridPts.push(tmpA[0], tmpA[1], tmpA[2], tmpB[0], tmpB[1], tmpB[2]);
+          gridCols.push(...geoCol, ...geoCol);
+        }
+      }
+    }
+
+    const gridGeom = new THREE.BufferGeometry();
+    gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
+    gridGeom.setAttribute('color', new THREE.Float32BufferAttribute(gridCols, 3));
+    this.contextGroup.add(
+      new THREE.LineSegments(
+        gridGeom,
+        new THREE.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        })
+      )
     );
-    this.refGroup.add(
+
+    // 3. North (N) orientation marker & Airport Name / ICAO label on the curved ground surface
+    this.frame.offsetToCurvedSurfaceKm(0, maxR * 1.03, tmpA);
+    const northSprite = makeLabelSprite(THREE, 'N', `${maxR} km`, {
+      width: 192,
+      height: 88,
+      fontSize: 38,
+      subSize: 20,
+      color: '#38bdf8',
+      subColor: '#94a3b8',
+      pill: true,
+      border: 'rgba(56, 189, 248, 0.7)',
+    });
+    northSprite.position.set(tmpA[0], tmpA[1] + 0.8, tmpA[2]);
+    northSprite.scale.set(maxR * 0.13, maxR * 0.06, 1);
+    this.contextGroup.add(northSprite);
+
+    const icao = airport.icao_code || airport.ident;
+    const apSprite = makeLabelSprite(THREE, icao, airport.name.slice(0, 26), {
+      width: 440,
+      height: 100,
+      fontSize: 32,
+      subSize: 19,
+      color: '#fbbf24',
+      subColor: '#cbd5e1',
+      pill: true,
+      border: 'rgba(251, 191, 36, 0.55)',
+    });
+    apSprite.position.set(0, 0.65, 5.8);
+    apSprite.scale.set(maxR * 0.20, maxR * 0.045, 1);
+    this.contextGroup.add(apSprite);
+
+    this.contextGroup.visible = this.contextVisible;
+
+    // 4. Airport origin beacon + Runways (always visible, strictly from OurAirports coordinates)
+    const originGeom = new THREE.BufferGeometry();
+    originGeom.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1.0, 0], 3));
+    this.runwayGroup.add(
       new THREE.LineSegments(
         originGeom,
         new THREE.LineBasicMaterial({
           color: 0xffc864,
           transparent: true,
-          opacity: 0.75,
+          opacity: 0.78,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         })
       )
     );
 
-    // 3. Available runway geometry (strictly from OurAirports coordinates, never fabricated)
-    const rwPts = [];
-    const tmpA = [0, 0, 0];
-    const tmpB = [0, 0, 0];
+    const rwQuadPos = [];
+    const rwLinePts = [];
     for (const rw of runways || []) {
       if (
         rw.le_latitude_deg != null &&
@@ -344,37 +622,98 @@ export class FlightShadowScene {
         rw.he_latitude_deg != null &&
         rw.he_longitude_deg != null
       ) {
-        const leAlt = ((rw.le_elevation_ft ?? airport.elevation_ft ?? 0) * FEET_TO_METERS);
-        const heAlt = ((rw.he_elevation_ft ?? airport.elevation_ft ?? 0) * FEET_TO_METERS);
+        const leAlt = (rw.le_elevation_ft ?? airport.elevation_ft ?? 0) * FEET_TO_METERS;
+        const heAlt = (rw.he_elevation_ft ?? airport.elevation_ft ?? 0) * FEET_TO_METERS;
         this.frame.toSceneKm(rw.le_latitude_deg, rw.le_longitude_deg, leAlt, tmpA);
         this.frame.toSceneKm(rw.he_latitude_deg, rw.he_longitude_deg, heAlt, tmpB);
-        rwPts.push(tmpA[0], Math.max(tmpA[1], 0.02), tmpA[2], tmpB[0], Math.max(tmpB[1], 0.02), tmpB[2]);
+        const y0 = tmpA[1] + 0.03;
+        const y1 = tmpB[1] + 0.03;
+        rwLinePts.push(tmpA[0], y0, tmpA[2], tmpB[0], y1, tmpB[2]);
+
+        // Visible flat runway ribbon strip (width scaled to ~180m so it is legible at airport scale)
+        const dx = tmpB[0] - tmpA[0];
+        const dz = tmpB[2] - tmpA[2];
+        const len = Math.hypot(dx, dz) || 1;
+        const halfW = Math.max(0.08, ((rw.width_ft || 150) * FEET_TO_METERS * 0.001) * 1.4);
+        const px = (-dz / len) * halfW;
+        const pz = (dx / len) * halfW;
+
+        rwQuadPos.push(
+          tmpA[0] - px, y0, tmpA[2] - pz,
+          tmpA[0] + px, y0, tmpA[2] + pz,
+          tmpB[0] + px, y1, tmpB[2] + pz,
+          tmpA[0] - px, y0, tmpA[2] - pz,
+          tmpB[0] + px, y1, tmpB[2] + pz,
+          tmpB[0] - px, y1, tmpB[2] - pz
+        );
+
+        // Runway end identifier sprites (only for paved/named major runways)
+        if (rw.le_ident && rw.he_ident && !rw.closed) {
+          const leSp = makeLabelSprite(THREE, rw.le_ident, '', {
+            width: 128,
+            height: 64,
+            fontSize: 34,
+            color: '#fde68a',
+          });
+          leSp.position.set(tmpA[0] - (dx / len) * 0.65, y0 + 0.25, tmpA[2] - (dz / len) * 0.65);
+          leSp.scale.set(1.6, 0.8, 1);
+          this.runwayGroup.add(leSp);
+
+          const heSp = makeLabelSprite(THREE, rw.he_ident, '', {
+            width: 128,
+            height: 64,
+            fontSize: 34,
+            color: '#fde68a',
+          });
+          heSp.position.set(tmpB[0] + (dx / len) * 0.65, y1 + 0.25, tmpB[2] + (dz / len) * 0.65);
+          heSp.scale.set(1.6, 0.8, 1);
+          this.runwayGroup.add(heSp);
+        }
       }
     }
 
-    if (rwPts.length > 0) {
-      const rwGeom = new THREE.BufferGeometry();
-      rwGeom.setAttribute('position', new THREE.Float32BufferAttribute(rwPts, 3));
-      const rwLines = new THREE.LineSegments(
-        rwGeom,
-        new THREE.LineBasicMaterial({
-          color: 0xffd27a,
-          transparent: true,
-          opacity: 0.95,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
+    if (rwQuadPos.length > 0) {
+      const rwQuadGeom = new THREE.BufferGeometry();
+      rwQuadGeom.setAttribute('position', new THREE.Float32BufferAttribute(rwQuadPos, 3));
+      this.runwayGroup.add(
+        new THREE.Mesh(
+          rwQuadGeom,
+          new THREE.MeshBasicMaterial({
+            color: 0xffcf70,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        )
       );
-      this.refGroup.add(rwLines);
+    }
+
+    if (rwLinePts.length > 0) {
+      const rwGeom = new THREE.BufferGeometry();
+      rwGeom.setAttribute('position', new THREE.Float32BufferAttribute(rwLinePts, 3));
+      this.runwayGroup.add(
+        new THREE.LineSegments(
+          rwGeom,
+          new THREE.LineBasicMaterial({
+            color: 0xffe4a0,
+            transparent: true,
+            opacity: 0.95,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        )
+      );
     }
   }
 
   /**
-   * Upload a decoded FSB1 regional dataset into a single batched GPU LineSegments buffer.
-   * Segment boundaries and observation gaps are strictly preserved (no bridging lines).
+   * Upload a decoded FSB1 regional dataset into a single batched GPU buffer
+   * matching the active trajectory style (lines, ribbons, streams, or tubes).
+   * Segment boundaries and observation gaps are strictly preserved.
    */
   setRegionalDataset(dataset) {
-    const THREE = this.THREE;
     if (this.trailMesh) {
       this.tracksGroup.remove(this.trailMesh);
       this.trailMesh.geometry.dispose();
@@ -384,17 +723,19 @@ export class FlightShadowScene {
     this.clearSelectedRoute();
     this.dataset = dataset;
     this.selectedSegIdx = -1;
+    this._clearSelectionSprite();
 
     if (!dataset || !this.frame || dataset.pointCount === 0) {
       this.sceneCoords = null;
-      this.headPoints.geometry.setDrawRange(0, 0);
-      return { vertexCount: 0, gpuBytes: 0, buildMs: 0 };
+      this.headMesh.geometry.setDrawRange(0, 0);
+      this.lastBuildStats = { vertexCount: 0, gpuBytes: 0, buildMs: 0, style: this.trailStyle };
+      return this.lastBuildStats;
     }
 
     const t0 = performance.now();
     const n = dataset.pointCount;
-    const coords = new Float32Array(n * 3);
-    const tmp = [0, 0, 0];
+    const coords = new Float32Array(n * 4); // [eastKm, altAboveSurfKm, southKm, surfCurvYKm]
+    const tmp = [0, 0, 0, 0];
 
     for (let i = 0; i < n; i++) {
       const altFt = dataset.altFt[i];
@@ -404,15 +745,15 @@ export class FlightShadowScene {
         : Number.isFinite(altFt)
           ? altFt * FEET_TO_METERS
           : this.frame.originAltM;
-      this.frame.toSceneKm(dataset.latDeg[i], dataset.lonDeg[i], altM, tmp);
-      coords[i * 3] = tmp[0];
-      coords[i * 3 + 1] = tmp[1];
-      coords[i * 3 + 2] = tmp[2];
+      this.frame.toSceneCurvedKm(dataset.latDeg[i], dataset.lonDeg[i], altM, tmp);
+      coords[i * 4] = tmp[0];
+      coords[i * 4 + 1] = tmp[1];
+      coords[i * 4 + 2] = tmp[2];
+      coords[i * 4 + 3] = tmp[3];
     }
     this.sceneCoords = coords;
 
-    // Count line segments strictly inside each trajectory segment (never bridging gaps!)
-    // Respect vertexStride for performance/adaptive VR quality presets while always preserving endpoints.
+    // Count edges strictly inside each trajectory segment (never bridging gaps!)
     const stride = this.vertexStride;
     let totalEdges = 0;
     for (let s = 0; s < dataset.segments.length; s++) {
@@ -428,8 +769,36 @@ export class FlightShadowScene {
       }
     }
 
+    const style = this._resolveEffectiveTrailStyle();
+    this.effectiveTrailStyle = style;
+
+    let stats;
+    if (style === 'lines') {
+      stats = this._buildFineLinesMesh(dataset, coords, totalEdges, stride);
+    } else if (style === 'tubes') {
+      stats = this._buildSpatialTubesMesh(dataset, coords, totalEdges, stride);
+    } else {
+      stats = this._buildRibbonMesh(dataset, coords, totalEdges, stride, style === 'streams');
+    }
+
+    this.tracksGroup.add(this.trailMesh);
+    this.updateUniformsAndHeads();
+
+    const buildMs = performance.now() - t0;
+    this.lastBuildStats = {
+      vertexCount: stats.vertexCount,
+      gpuBytes: stats.gpuBytes,
+      buildMs,
+      style,
+    };
+    return this.lastBuildStats;
+  }
+
+  _buildFineLinesMesh(dataset, coords, totalEdges, stride) {
+    const THREE = this.THREE;
     const vCount = totalEdges * 2;
     const pos = new Float32Array(vCount * 3);
+    const aSurfY = new Float32Array(vCount);
     const aTime = new Float32Array(vCount);
     const aAlt = new Float32Array(vCount);
     const aVrate = new Float32Array(vCount);
@@ -446,9 +815,10 @@ export class FlightShadowScene {
         const i0 = i;
         const i1 = Math.min(i + step, end - 1);
 
-        pos[v * 3] = coords[i0 * 3];
-        pos[v * 3 + 1] = coords[i0 * 3 + 1];
-        pos[v * 3 + 2] = coords[i0 * 3 + 2];
+        pos[v * 3] = coords[i0 * 4];
+        pos[v * 3 + 1] = coords[i0 * 4 + 1];
+        pos[v * 3 + 2] = coords[i0 * 4 + 2];
+        aSurfY[v] = coords[i0 * 4 + 3];
         aTime[v] = dataset.tOffsetSec[i0];
         aAlt[v] = Number.isFinite(dataset.altFt[i0]) ? dataset.altFt[i0] : 0;
         aVrate[v] = Number.isFinite(dataset.vrateFpm[i0]) ? dataset.vrateFpm[i0] : 0;
@@ -456,9 +826,10 @@ export class FlightShadowScene {
         aSegIdx[v] = s;
         v++;
 
-        pos[v * 3] = coords[i1 * 3];
-        pos[v * 3 + 1] = coords[i1 * 3 + 1];
-        pos[v * 3 + 2] = coords[i1 * 3 + 2];
+        pos[v * 3] = coords[i1 * 4];
+        pos[v * 3 + 1] = coords[i1 * 4 + 1];
+        pos[v * 3 + 2] = coords[i1 * 4 + 2];
+        aSurfY[v] = coords[i1 * 4 + 3];
         aTime[v] = dataset.tOffsetSec[i1];
         aAlt[v] = Number.isFinite(dataset.altFt[i1]) ? dataset.altFt[i1] : 0;
         aVrate[v] = Number.isFinite(dataset.vrateFpm[i1]) ? dataset.vrateFpm[i1] : 0;
@@ -470,6 +841,7 @@ export class FlightShadowScene {
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('aSurfaceY', new THREE.BufferAttribute(aSurfY, 1));
     geom.setAttribute('aTimeSec', new THREE.BufferAttribute(aTime, 1));
     geom.setAttribute('aAltFt', new THREE.BufferAttribute(aAlt, 1));
     geom.setAttribute('aVrate', new THREE.BufferAttribute(aVrate, 1));
@@ -496,24 +868,295 @@ export class FlightShadowScene {
 
     this.trailMesh = new THREE.LineSegments(geom, mat);
     this.trailMesh.frustumCulled = false;
-    this.tracksGroup.add(this.trailMesh);
-
-    this.updateUniformsAndHeads();
-    const buildMs = performance.now() - t0;
     const gpuBytes =
-      pos.byteLength + aTime.byteLength + aAlt.byteLength + aVrate.byteLength + aGround.byteLength + aSegIdx.byteLength;
-    return { vertexCount: vCount, gpuBytes, buildMs };
+      pos.byteLength + aSurfY.byteLength + aTime.byteLength + aAlt.byteLength +
+      aVrate.byteLength + aGround.byteLength + aSegIdx.byteLength;
+    return { vertexCount: vCount, gpuBytes };
   }
 
-  /**
-   * Density-adaptive base alpha so both regional airports (EPKK) and dense hubs (EGLL 24h)
-   * stay legible with additive blending.
-   */
+  _buildRibbonMesh(dataset, coords, totalEdges, stride, isStream) {
+    const THREE = this.THREE;
+    const vCount = totalEdges * 4;
+    const iCount = totalEdges * 6;
+    const pos = new Float32Array(vCount * 3);
+    const aSurfY = new Float32Array(vCount);
+    const aTangent = new Float32Array(vCount * 3);
+    const aSide = new Float32Array(vCount);
+    const aTime = new Float32Array(vCount);
+    const aAlt = new Float32Array(vCount);
+    const aVrate = new Float32Array(vCount);
+    const aGround = new Float32Array(vCount);
+    const aSegIdx = new Float32Array(vCount);
+    const aArcKm = new Float32Array(vCount);
+    const indices = new Uint32Array(iCount);
+
+    let v = 0;
+    let idx = 0;
+
+    for (let s = 0; s < dataset.segments.length; s++) {
+      const seg = dataset.segments[s];
+      const start = seg.offset;
+      const end = start + seg.count;
+      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+      let arcKm = 0;
+
+      for (let i = start; i + 1 < end; i += step) {
+        const i0 = i;
+        const i1 = Math.min(i + step, end - 1);
+        const b0 = i0 * 4;
+        const b1 = i1 * 4;
+
+        const dx = coords[b1] - coords[b0];
+        const dy = coords[b1 + 1] - coords[b0 + 1];
+        const dz = coords[b1 + 2] - coords[b0 + 2];
+        const segLen = Math.hypot(dx, dy, dz);
+        const invLen = segLen > 1e-6 ? 1 / segLen : 1;
+        const tx = dx * invLen;
+        const ty = dy * invLen;
+        const tz = dz * invLen;
+
+        const arc0 = arcKm;
+        arcKm += segLen;
+        const arc1 = arcKm;
+
+        const vb = v;
+        const alt0 = Number.isFinite(dataset.altFt[i0]) ? dataset.altFt[i0] : 0;
+        const alt1 = Number.isFinite(dataset.altFt[i1]) ? dataset.altFt[i1] : 0;
+        const vr0 = Number.isFinite(dataset.vrateFpm[i0]) ? dataset.vrateFpm[i0] : 0;
+        const vr1 = Number.isFinite(dataset.vrateFpm[i1]) ? dataset.vrateFpm[i1] : 0;
+
+        // 4 vertices: (i0, -1), (i0, +1), (i1, -1), (i1, +1)
+        const emit = (bi, side, tSec, altF, vrF, gnd, arc) => {
+          pos[v * 3] = coords[bi];
+          pos[v * 3 + 1] = coords[bi + 1];
+          pos[v * 3 + 2] = coords[bi + 2];
+          aSurfY[v] = coords[bi + 3];
+          aTangent[v * 3] = tx;
+          aTangent[v * 3 + 1] = ty;
+          aTangent[v * 3 + 2] = tz;
+          aSide[v] = side;
+          aTime[v] = tSec;
+          aAlt[v] = altF;
+          aVrate[v] = vrF;
+          aGround[v] = gnd;
+          aSegIdx[v] = s;
+          aArcKm[v] = arc;
+          v++;
+        };
+
+        emit(b0, -1, dataset.tOffsetSec[i0], alt0, vr0, dataset.onGround[i0], arc0);
+        emit(b0, +1, dataset.tOffsetSec[i0], alt0, vr0, dataset.onGround[i0], arc0);
+        emit(b1, -1, dataset.tOffsetSec[i1], alt1, vr1, dataset.onGround[i1], arc1);
+        emit(b1, +1, dataset.tOffsetSec[i1], alt1, vr1, dataset.onGround[i1], arc1);
+
+        indices[idx++] = vb;
+        indices[idx++] = vb + 1;
+        indices[idx++] = vb + 2;
+        indices[idx++] = vb + 2;
+        indices[idx++] = vb + 1;
+        indices[idx++] = vb + 3;
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('aSurfaceY', new THREE.BufferAttribute(aSurfY, 1));
+    geom.setAttribute('aTangent', new THREE.BufferAttribute(aTangent, 3));
+    geom.setAttribute('aSide', new THREE.BufferAttribute(aSide, 1));
+    geom.setAttribute('aTimeSec', new THREE.BufferAttribute(aTime, 1));
+    geom.setAttribute('aAltFt', new THREE.BufferAttribute(aAlt, 1));
+    geom.setAttribute('aVrate', new THREE.BufferAttribute(aVrate, 1));
+    geom.setAttribute('aGround', new THREE.BufferAttribute(aGround, 1));
+    geom.setAttribute('aSegIdx', new THREE.BufferAttribute(aSegIdx, 1));
+    geom.setAttribute('aArcKm', new THREE.BufferAttribute(aArcKm, 1));
+    geom.setIndex(new THREE.BufferAttribute(indices, 1));
+
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: RIBBON_VERTEX_SHADER,
+      fragmentShader: RIBBON_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uVerticalScale: { value: this.verticalScale },
+        uPlayheadSec: { value: this.playheadSec },
+        uExposureSec: { value: this.exposureSec },
+        uGamma: { value: this.gamma },
+        uStaticMode: { value: this.staticMode ? 1.0 : 0.0 },
+        uBaseOpacity: { value: this._computeAdaptiveOpacity() },
+        uColorMode: { value: this.colorMode },
+        uSelectedSeg: { value: -1.0 },
+        uTrailWidth: { value: this.trailWidthKm },
+        uStreamMode: { value: isStream ? 1.0 : 0.0 },
+        uAnimTime: { value: this.animTimeSec },
+      },
+    });
+
+    this.trailMesh = new THREE.Mesh(geom, mat);
+    this.trailMesh.frustumCulled = false;
+    const gpuBytes =
+      pos.byteLength + aSurfY.byteLength + aTangent.byteLength + aSide.byteLength +
+      aTime.byteLength + aAlt.byteLength + aVrate.byteLength + aGround.byteLength +
+      aSegIdx.byteLength + aArcKm.byteLength + indices.byteLength;
+    return { vertexCount: vCount, gpuBytes };
+  }
+
+  _buildSpatialTubesMesh(dataset, coords, totalEdges, stride) {
+    const THREE = this.THREE;
+    const sides = 3; // 3-sided prism: 6 vertices, 6 triangles (18 indices) per edge
+    const vCount = totalEdges * sides * 2;
+    const iCount = totalEdges * sides * 6;
+
+    const pos = new Float32Array(vCount * 3);
+    const aSurfY = new Float32Array(vCount);
+    const aRadial = new Float32Array(vCount * 3);
+    const aTime = new Float32Array(vCount);
+    const aAlt = new Float32Array(vCount);
+    const aVrate = new Float32Array(vCount);
+    const aGround = new Float32Array(vCount);
+    const aSegIdx = new Float32Array(vCount);
+    const indices = new Uint32Array(iCount);
+
+    const cosA = [1, -0.5, -0.5];
+    const sinA = [0, 0.8660254, -0.8660254];
+    let v = 0;
+    let idx = 0;
+
+    for (let s = 0; s < dataset.segments.length; s++) {
+      const seg = dataset.segments[s];
+      const start = seg.offset;
+      const end = start + seg.count;
+      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+
+      for (let i = start; i + 1 < end; i += step) {
+        const i0 = i;
+        const i1 = Math.min(i + step, end - 1);
+        const b0 = i0 * 4;
+        const b1 = i1 * 4;
+
+        let dx = coords[b1] - coords[b0];
+        let dy = (coords[b1 + 1] - coords[b0 + 1]) * this.verticalScale;
+        let dz = coords[b1 + 2] - coords[b0 + 2];
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+
+        // Orthonormal basis (u, w) perpendicular to segment tangent
+        const refX = Math.abs(dy) < 0.9 ? 0 : 1;
+        const refY = Math.abs(dy) < 0.9 ? 1 : 0;
+        const refZ = 0;
+        let ux = dy * refZ - dz * refY;
+        let uy = dz * refX - dx * refZ;
+        let uz = dx * refY - dy * refX;
+        const uLen = Math.hypot(ux, uy, uz) || 1;
+        ux /= uLen;
+        uy /= uLen;
+        uz /= uLen;
+        const wx = dy * uz - dz * uy;
+        const wy = dz * ux - dx * uz;
+        const wz = dx * uy - dy * ux;
+
+        const vb = v;
+        const alt0 = Number.isFinite(dataset.altFt[i0]) ? dataset.altFt[i0] : 0;
+        const alt1 = Number.isFinite(dataset.altFt[i1]) ? dataset.altFt[i1] : 0;
+        const vr0 = Number.isFinite(dataset.vrateFpm[i0]) ? dataset.vrateFpm[i0] : 0;
+        const vr1 = Number.isFinite(dataset.vrateFpm[i1]) ? dataset.vrateFpm[i1] : 0;
+
+        for (let k = 0; k < sides; k++) {
+          const rx = ux * cosA[k] + wx * sinA[k];
+          const ry = uy * cosA[k] + wy * sinA[k];
+          const rz = uz * cosA[k] + wz * sinA[k];
+
+          // Ring 0
+          pos[v * 3] = coords[b0];
+          pos[v * 3 + 1] = coords[b0 + 1];
+          pos[v * 3 + 2] = coords[b0 + 2];
+          aSurfY[v] = coords[b0 + 3];
+          aRadial[v * 3] = rx;
+          aRadial[v * 3 + 1] = ry;
+          aRadial[v * 3 + 2] = rz;
+          aTime[v] = dataset.tOffsetSec[i0];
+          aAlt[v] = alt0;
+          aVrate[v] = vr0;
+          aGround[v] = dataset.onGround[i0];
+          aSegIdx[v] = s;
+          v++;
+
+          // Ring 1
+          pos[v * 3] = coords[b1];
+          pos[v * 3 + 1] = coords[b1 + 1];
+          pos[v * 3 + 2] = coords[b1 + 2];
+          aSurfY[v] = coords[b1 + 3];
+          aRadial[v * 3] = rx;
+          aRadial[v * 3 + 1] = ry;
+          aRadial[v * 3 + 2] = rz;
+          aTime[v] = dataset.tOffsetSec[i1];
+          aAlt[v] = alt1;
+          aVrate[v] = vr1;
+          aGround[v] = dataset.onGround[i1];
+          aSegIdx[v] = s;
+          v++;
+        }
+
+        for (let k = 0; k < sides; k++) {
+          const kNext = (k + 1) % sides;
+          const a0 = vb + k * 2;
+          const a1 = vb + k * 2 + 1;
+          const b0i = vb + kNext * 2;
+          const b1i = vb + kNext * 2 + 1;
+          indices[idx++] = a0;
+          indices[idx++] = b0i;
+          indices[idx++] = a1;
+          indices[idx++] = a1;
+          indices[idx++] = b0i;
+          indices[idx++] = b1i;
+        }
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('aSurfaceY', new THREE.BufferAttribute(aSurfY, 1));
+    geom.setAttribute('aRadial', new THREE.BufferAttribute(aRadial, 3));
+    geom.setAttribute('aTimeSec', new THREE.BufferAttribute(aTime, 1));
+    geom.setAttribute('aAltFt', new THREE.BufferAttribute(aAlt, 1));
+    geom.setAttribute('aVrate', new THREE.BufferAttribute(aVrate, 1));
+    geom.setAttribute('aGround', new THREE.BufferAttribute(aGround, 1));
+    geom.setAttribute('aSegIdx', new THREE.BufferAttribute(aSegIdx, 1));
+    geom.setIndex(new THREE.BufferAttribute(indices, 1));
+
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: TUBE_VERTEX_SHADER,
+      fragmentShader: TUBE_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uVerticalScale: { value: this.verticalScale },
+        uPlayheadSec: { value: this.playheadSec },
+        uExposureSec: { value: this.exposureSec },
+        uGamma: { value: this.gamma },
+        uStaticMode: { value: this.staticMode ? 1.0 : 0.0 },
+        uBaseOpacity: { value: this._computeAdaptiveOpacity() },
+        uColorMode: { value: this.colorMode },
+        uSelectedSeg: { value: -1.0 },
+        uTrailWidth: { value: this.trailWidthKm },
+      },
+    });
+
+    this.trailMesh = new THREE.Mesh(geom, mat);
+    this.trailMesh.frustumCulled = false;
+    const gpuBytes =
+      pos.byteLength + aSurfY.byteLength + aRadial.byteLength + aTime.byteLength +
+      aAlt.byteLength + aVrate.byteLength + aGround.byteLength + aSegIdx.byteLength + indices.byteLength;
+    return { vertexCount: vCount, gpuBytes };
+  }
+
   _computeAdaptiveOpacity() {
     const segs = this.dataset ? Math.max(this.dataset.segmentCount, 1) : 1;
-    // True linear alpha for THREE.AdditiveBlending (SRC_ALPHA, ONE).
-    // Scales inversely with sqrt(density) so EPKK 1h (~0.55), EGLL 1h (~0.20),
-    // and EGLL 24h (~0.07) all build luminous corridors without clipping to white.
     const modeFactor = this.staticMode ? 0.65 : 1.0;
     const autoAlpha = Math.max(0.055, Math.min(0.72, (3.8 / Math.sqrt(segs)) * modeFactor));
     return Math.min(0.95, autoAlpha * this.intensity);
@@ -534,41 +1177,114 @@ export class FlightShadowScene {
     if (this.trailMesh) {
       this.trailMesh.material.uniforms.uSelectedSeg.value = segIdx >= 0 ? segIdx : -1.0;
     }
+    if (segIdx < 0) {
+      this._clearSelectionSprite();
+    }
     this.updateUniformsAndHeads();
   }
 
   /**
-   * Render a selected full recorded trajectory retrieved from /api/v1/segments/{id},
-   * extending beyond the current regional viewport.
+   * Show a compact temporary floating callout label right beside the selected trajectory.
+   * Never clutters the scene with labels on unselected aircraft.
    */
+  setSelectedCallout(title, subtitle) {
+    this._clearSelectionSprite();
+    if (!title || this.selectedSegIdx < 0) return;
+    const sprite = makeLabelSprite(this.THREE, title, subtitle, {
+      width: 420,
+      height: 112,
+      fontSize: 34,
+      subSize: 21,
+      color: '#fef08a',
+      subColor: '#e2e8f0',
+      pill: true,
+      bg: 'rgba(7, 11, 20, 0.92)',
+      border: 'rgba(251, 191, 36, 0.95)',
+      depthTest: false,
+    });
+    sprite.renderOrder = 95;
+    this.selectionSprite = sprite;
+    this.tracksGroup.add(sprite);
+    this._updateSelectionSpritePosition();
+  }
+
+  _clearSelectionSprite() {
+    if (this.selectionSprite) {
+      this.tracksGroup.remove(this.selectionSprite);
+      if (this.selectionSprite.material.map) this.selectionSprite.material.map.dispose();
+      this.selectionSprite.material.dispose();
+      this.selectionSprite = null;
+    }
+  }
+
+  _updateSelectionSpritePosition() {
+    if (!this.selectionSprite || this.selectedSegIdx < 0 || !this.dataset || !this.sceneCoords) return;
+
+    // Prefer the selected aircraft's live active head position if currently visible
+    let found = false;
+    for (let i = 0; i < this.activeHeadCount; i++) {
+      if (this.headSegMap[i] === this.selectedSegIdx) {
+        const b = i * 4;
+        const y = this.headCenter[b + 3] + this.headCenter[b + 1] * this.verticalScale;
+        this.selectionSprite.position.set(this.headCenter[b], y + 1.8, this.headCenter[b + 2]);
+        found = true;
+        break;
+      }
+    }
+
+    // Fallback to the latest visible point of the selected segment
+    if (!found) {
+      const seg = this.dataset.segments[this.selectedSegIdx];
+      if (seg && seg.count > 0) {
+        const idx = seg.offset + Math.floor(seg.count * 0.65);
+        const b = idx * 4;
+        const y = this.sceneCoords[b + 3] + this.sceneCoords[b + 1] * this.verticalScale;
+        this.selectionSprite.position.set(this.sceneCoords[b], y + 1.8, this.sceneCoords[b + 2]);
+      }
+    }
+
+    // Scale cleanly in km space so it reads comfortably in both desktop & VR
+    const s = Math.max(4.5, Math.min(18.0, this.orbitDist * 0.14));
+    this.selectionSprite.scale.set(s, s * 0.27, 1);
+  }
+
   setSelectedFullRoute(segment) {
     this.clearSelectedRoute();
     if (!segment || !segment.points || segment.points.length < 2 || !this.frame) return;
 
     const THREE = this.THREE;
     const pts = segment.points;
-    const pos = new Float32Array((pts.length - 1) * 2 * 3);
-    const tmp0 = [0, 0, 0];
-    const tmp1 = [0, 0, 0];
+    const vCount = (pts.length - 1) * 2;
+    const pos = new Float32Array(vCount * 3);
+    const aSurfY = new Float32Array(vCount);
+    const tmp0 = [0, 0, 0, 0];
+    const tmp1 = [0, 0, 0, 0];
 
-    let k = 0;
+    let v = 0;
     for (let i = 0; i + 1 < pts.length; i++) {
       const p0 = pts[i];
       const p1 = pts[i + 1];
       const a0 = p0.on_ground ? this.frame.originAltM : (p0.baro_alt_ft ?? p0.geom_alt_ft ?? 0) * FEET_TO_METERS;
       const a1 = p1.on_ground ? this.frame.originAltM : (p1.baro_alt_ft ?? p1.geom_alt_ft ?? 0) * FEET_TO_METERS;
-      this.frame.toSceneKm(p0.latitude_e6 * 1e-6, p0.longitude_e6 * 1e-6, a0, tmp0);
-      this.frame.toSceneKm(p1.latitude_e6 * 1e-6, p1.longitude_e6 * 1e-6, a1, tmp1);
-      pos[k++] = tmp0[0];
-      pos[k++] = tmp0[1];
-      pos[k++] = tmp0[2];
-      pos[k++] = tmp1[0];
-      pos[k++] = tmp1[1];
-      pos[k++] = tmp1[2];
+      this.frame.toSceneCurvedKm(p0.latitude_e6 * 1e-6, p0.longitude_e6 * 1e-6, a0, tmp0);
+      this.frame.toSceneCurvedKm(p1.latitude_e6 * 1e-6, p1.longitude_e6 * 1e-6, a1, tmp1);
+
+      pos[v * 3] = tmp0[0];
+      pos[v * 3 + 1] = tmp0[1];
+      pos[v * 3 + 2] = tmp0[2];
+      aSurfY[v] = tmp0[3];
+      v++;
+
+      pos[v * 3] = tmp1[0];
+      pos[v * 3 + 1] = tmp1[1];
+      pos[v * 3 + 2] = tmp1[2];
+      aSurfY[v] = tmp1[3];
+      v++;
     }
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('aSurfaceY', new THREE.BufferAttribute(aSurfY, 1));
     const mat = new THREE.ShaderMaterial({
       vertexShader: ROUTE_VERTEX_SHADER,
       fragmentShader: ROUTE_FRAGMENT_SHADER,
@@ -606,10 +1322,10 @@ export class FlightShadowScene {
       u.uColorMode.value = this.colorMode;
     }
 
-    // Update active moving aircraft head particles (only in replay mode)
     if (!this.dataset || !this.sceneCoords || this.staticMode) {
       this.activeHeadCount = 0;
-      this.headPoints.geometry.setDrawRange(0, 0);
+      this.headMesh.geometry.setDrawRange(0, 0);
+      this._updateSelectionSpritePosition();
       return;
     }
 
@@ -626,7 +1342,6 @@ export class FlightShadowScene {
       const iEnd = iStart + seg.count - 1;
       if (tNow < tArr[iStart] || tNow > tArr[iEnd]) continue;
 
-      // Binary search for largest i with tArr[i] <= tNow
       let lo = iStart;
       let hi = iEnd;
       while (lo + 1 < hi) {
@@ -640,32 +1355,70 @@ export class FlightShadowScene {
       const span = Math.max(t1 - t0, 1e-4);
       const frac = Math.max(0, Math.min(1, (tNow - t0) / span));
 
-      const b0 = lo * 3;
-      const b1 = hi * 3;
-      this.headPos[count * 3] = coords[b0] + (coords[b1] - coords[b0]) * frac;
-      this.headPos[count * 3 + 1] = coords[b0 + 1] + (coords[b1 + 1] - coords[b0 + 1]) * frac;
-      this.headPos[count * 3 + 2] = coords[b0 + 2] + (coords[b1 + 2] - coords[b0 + 2]) * frac;
-      this.headAlt[count] = Number.isFinite(ds.altFt[lo]) ? ds.altFt[lo] : 0;
-      this.headVr[count] = Number.isFinite(ds.vrateFpm[lo]) ? ds.vrateFpm[lo] : 0;
-      this.headGnd[count] = ds.onGround[lo];
-      this.headSel[count] = s === this.selectedSegIdx ? 1.0 : 0.0;
+      const b0 = lo * 4;
+      const b1 = hi * 4;
+      const px = coords[b0] + (coords[b1] - coords[b0]) * frac;
+      const py = coords[b0 + 1] + (coords[b1 + 1] - coords[b0 + 1]) * frac;
+      const pz = coords[b0 + 2] + (coords[b1 + 2] - coords[b0 + 2]) * frac;
+      const surfY = coords[b0 + 3] + (coords[b1 + 3] - coords[b0 + 3]) * frac;
+
+      // 3D motion direction vector for elongated luminous comet dart
+      let dx = coords[b1] - coords[b0];
+      let dy = coords[b1 + 1] - coords[b0 + 1];
+      let dz = coords[b1 + 2] - coords[b0 + 2];
+      const dLen = Math.hypot(dx, dy, dz);
+      if (dLen > 1e-6) {
+        dx /= dLen;
+        dy /= dLen;
+        dz /= dLen;
+      } else {
+        dx = 0;
+        dy = 0;
+        dz = -1;
+      }
+
+      const altVal = Number.isFinite(ds.altFt[lo]) ? ds.altFt[lo] : 0;
+      const vrVal = Number.isFinite(ds.vrateFpm[lo]) ? ds.vrateFpm[lo] : 0;
+      const gndVal = ds.onGround[lo];
+      const selVal = s === this.selectedSegIdx ? 1.0 : 0.0;
+
+      this.headCenter[count * 4] = px;
+      this.headCenter[count * 4 + 1] = py;
+      this.headCenter[count * 4 + 2] = pz;
+      this.headCenter[count * 4 + 3] = surfY;
       this.headSegMap[count] = s;
+
+      const vb = count * 4;
+      for (let c = 0; c < 4; c++) {
+        const vi = vb + c;
+        this.headPos[vi * 3] = px;
+        this.headPos[vi * 3 + 1] = py;
+        this.headPos[vi * 3 + 2] = pz;
+        this.headSurfY[vi] = surfY;
+        this.headDir[vi * 3] = dx;
+        this.headDir[vi * 3 + 1] = dy;
+        this.headDir[vi * 3 + 2] = dz;
+        this.headAlt[vi] = altVal;
+        this.headVr[vi] = vrVal;
+        this.headGnd[vi] = gndVal;
+        this.headSel[vi] = selVal;
+      }
       count++;
     }
 
     this.activeHeadCount = count;
-    const g = this.headPoints.geometry;
+    const g = this.headMesh.geometry;
     g.attributes.position.needsUpdate = true;
+    g.attributes.aSurfaceY.needsUpdate = true;
+    g.attributes.aDir.needsUpdate = true;
     g.attributes.aAltFt.needsUpdate = true;
     g.attributes.aVrate.needsUpdate = true;
     g.attributes.aGround.needsUpdate = true;
     g.attributes.aSelected.needsUpdate = true;
-    g.setDrawRange(0, count);
+    g.setDrawRange(0, count * 6);
+    this._updateSelectionSpritePosition();
   }
 
-  /**
-   * Pick the nearest visible aircraft particle or trajectory vertex under screen coordinates.
-   */
   _pickAtScreen(clientX, clientY) {
     if (!this.dataset || !this.sceneCoords || !this.onSelectSegment) return;
     const canvas = this.sceneEl.canvas;
@@ -679,15 +1432,12 @@ export class FlightShadowScene {
     const THREE = this.THREE;
     const v = new THREE.Vector3();
     let bestSeg = -1;
-    let bestDistSq = 0.0022; // ~2.3% of viewport
+    let bestDistSq = 0.0022;
 
-    // 1. Check active head particles first (highest precision)
     for (let i = 0; i < this.activeHeadCount; i++) {
-      v.set(
-        this.headPos[i * 3],
-        this.headPos[i * 3 + 1] * this.verticalScale,
-        this.headPos[i * 3 + 2]
-      ).multiplyScalar(this.spatialScale);
+      const b = i * 4;
+      const y = this.headCenter[b + 3] + this.headCenter[b + 1] * this.verticalScale;
+      v.set(this.headCenter[b], y, this.headCenter[b + 2]).multiplyScalar(this.spatialScale);
       v.project(cam);
       if (v.z < -1 || v.z > 1) continue;
       const dx = v.x - nx;
@@ -699,7 +1449,6 @@ export class FlightShadowScene {
       }
     }
 
-    // 2. Fallback: sample visible trail vertices if no head particle hit
     if (bestSeg < 0) {
       const ds = this.dataset;
       const coords = this.sceneCoords;
@@ -712,11 +1461,9 @@ export class FlightShadowScene {
             const age = this.playheadSec - ds.tOffsetSec[i];
             if (age < 0 || age > this.exposureSec) continue;
           }
-          v.set(
-            coords[i * 3],
-            coords[i * 3 + 1] * this.verticalScale,
-            coords[i * 3 + 2]
-          ).multiplyScalar(this.spatialScale);
+          const b = i * 4;
+          const y = coords[b + 3] + coords[b + 1] * this.verticalScale;
+          v.set(coords[b], y, coords[b + 2]).multiplyScalar(this.spatialScale);
           v.project(cam);
           if (v.z < -1 || v.z > 1) continue;
           const dx = v.x - nx;
@@ -735,11 +1482,7 @@ export class FlightShadowScene {
     }
   }
 
-  /**
-   * Called every animation frame from the A-Frame `fs-tick` component.
-   */
   tick(dtMs) {
-    // Track rolling frame time
     const now = performance.now();
     const frameMs = now - this.lastFrameTs;
     this.lastFrameTs = now;
@@ -748,9 +1491,16 @@ export class FlightShadowScene {
       if (this.frameTimes.length > 60) this.frameTimes.shift();
     }
 
+    // Advance shader animation clock (for Flowing Streams pulses & comet shimmer)
+    const dtSec = Math.min(dtMs * 0.001, 0.1);
+    this.animTimeSec += dtSec;
+    this.headMat.uniforms.uAnimTime.value = this.animTimeSec;
+    if (this.trailMesh && this.trailMesh.material.uniforms.uAnimTime) {
+      this.trailMesh.material.uniforms.uAnimTime.value = this.animTimeSec;
+    }
+
     // Smooth WASD / QE keyboard navigation on desktop
     if (!this.sceneEl.is('vr-mode') && this.keys.size > 0) {
-      const dtSec = Math.min(dtMs * 0.001, 0.1);
       const speed = this.orbitDist * 0.65 * dtSec;
       const cosY = Math.cos(this.orbitYaw);
       const sinY = Math.sin(this.orbitYaw);
@@ -789,11 +1539,11 @@ export class FlightShadowScene {
   }
 
   /**
-   * 3D world-space ray picking for VR laser pointers (Meta Quest 3 Touch Plus).
-   * Finds the closest visible active aircraft particle or trail vertex to the laser ray.
+   * 3D world-space ray picking for VR laser pointers.
+   * Returns { segIdx, distance, hitPoint } or null.
    */
-  pickByRay(rayOrigin, rayDir) {
-    if (!this.dataset || !this.sceneCoords || !this.onSelectSegment) return -1;
+  pickByRay(rayOrigin, rayDir, invokeCallback = true) {
+    if (!this.dataset || !this.sceneCoords) return null;
     const THREE = this.THREE;
     const pWorld = new THREE.Vector3();
     const toPt = new THREE.Vector3();
@@ -801,15 +1551,14 @@ export class FlightShadowScene {
     this.worldObj.updateMatrixWorld(true);
 
     let bestSeg = -1;
-    let bestAngle = 0.065; // ~3.7 deg laser cone
+    let bestAngle = 0.065;
+    let bestDist = 4.5;
+    let bestPoint = null;
 
-    // 1. Check active head particles first
     for (let i = 0; i < this.activeHeadCount; i++) {
-      pWorld.set(
-        this.headPos[i * 3],
-        this.headPos[i * 3 + 1] * this.verticalScale,
-        this.headPos[i * 3 + 2]
-      ).applyMatrix4(matWorld);
+      const b = i * 4;
+      const y = this.headCenter[b + 3] + this.headCenter[b + 1] * this.verticalScale;
+      pWorld.set(this.headCenter[b], y, this.headCenter[b + 2]).applyMatrix4(matWorld);
       toPt.subVectors(pWorld, rayOrigin);
       const dist = toPt.length();
       if (dist < 0.05) continue;
@@ -820,10 +1569,11 @@ export class FlightShadowScene {
       if (angle < bestAngle) {
         bestAngle = angle;
         bestSeg = this.headSegMap[i];
+        bestDist = proj;
+        bestPoint = pWorld.clone();
       }
     }
 
-    // 2. Fallback: sample visible trail vertices
     if (bestSeg < 0) {
       const ds = this.dataset;
       const coords = this.sceneCoords;
@@ -836,11 +1586,9 @@ export class FlightShadowScene {
             const age = this.playheadSec - ds.tOffsetSec[i];
             if (age < 0 || age > this.exposureSec) continue;
           }
-          pWorld.set(
-            coords[i * 3],
-            coords[i * 3 + 1] * this.verticalScale,
-            coords[i * 3 + 2]
-          ).applyMatrix4(matWorld);
+          const b = i * 4;
+          const y = coords[b + 3] + coords[b + 1] * this.verticalScale;
+          pWorld.set(coords[b], y, coords[b + 2]).applyMatrix4(matWorld);
           toPt.subVectors(pWorld, rayOrigin);
           const dist = toPt.length();
           if (dist < 0.05) continue;
@@ -851,15 +1599,20 @@ export class FlightShadowScene {
           if (angle < bestAngle) {
             bestAngle = angle;
             bestSeg = s;
+            bestDist = proj;
+            bestPoint = pWorld.clone();
           }
         }
       }
     }
 
     if (bestSeg >= 0) {
-      this.onSelectSegment(bestSeg, this.dataset.segments[bestSeg]);
+      if (invokeCallback && this.onSelectSegment) {
+        this.onSelectSegment(bestSeg, this.dataset.segments[bestSeg]);
+      }
+      return { segIdx: bestSeg, distance: bestDist, hitPoint: bestPoint };
     }
-    return bestSeg;
+    return null;
   }
 
   setQualityPreset(preset) {
@@ -879,7 +1632,6 @@ export class FlightShadowScene {
       targetDpr = 0.85;
       targetStride = this.dataset && this.dataset.pointCount > 100000 ? 2 : 1;
     } else {
-      // 'auto': start at native DPR, stride 1 (or 2 for >600k points in VR)
       targetDpr = nativeDpr;
       targetStride = this.sceneEl.is('vr-mode') && this.dataset && this.dataset.pointCount > 500000 ? 2 : 1;
     }
@@ -887,9 +1639,9 @@ export class FlightShadowScene {
     if (renderer && !this.sceneEl.is('vr-mode')) {
       renderer.setPixelRatio(targetDpr);
     }
-    this.headMat.uniforms.uPixelRatio.value = targetDpr;
 
-    if (targetStride !== this.vertexStride) {
+    const nextStyle = this._resolveEffectiveTrailStyle();
+    if (targetStride !== this.vertexStride || nextStyle !== this.effectiveTrailStyle) {
       this.vertexStride = targetStride;
       if (this.dataset) {
         this.setRegionalDataset(this.dataset);
@@ -901,14 +1653,19 @@ export class FlightShadowScene {
     if (this.qualityPreset !== 'auto' || !this.sceneEl.is('vr-mode')) return;
     if (this.frameTimes.length < 45) return;
     const avgMs = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
-    // Target 72 Hz = 13.89 ms budget
     if (avgMs > 15.5) {
       this.adaptiveLowCount++;
       this.adaptiveHighCount = 0;
-      if (this.adaptiveLowCount >= 3 && this.vertexStride < 3 && this.dataset && this.dataset.pointCount > 80000) {
-        this.vertexStride++;
+      if (this.adaptiveLowCount >= 3 && this.dataset && this.dataset.pointCount > 80000) {
         this.adaptiveLowCount = 0;
-        this.setRegionalDataset(this.dataset);
+        if (this.vertexStride < 3) {
+          this.vertexStride++;
+          this.setRegionalDataset(this.dataset);
+        } else if (this.trailStyle === 'tubes') {
+          this.setTrailStyle('ribbons');
+        } else if (this.trailStyle === 'ribbons' || this.trailStyle === 'streams') {
+          this.setTrailStyle('lines');
+        }
       }
     } else if (avgMs < 10.5) {
       this.adaptiveHighCount++;
@@ -932,11 +1689,16 @@ export class FlightShadowScene {
       avgFrameMs,
       fps: avgFrameMs > 0 ? 1000 / avgFrameMs : 0,
       drawCalls: info ? info.render.calls : 0,
+      triangles: info ? info.render.triangles : 0,
       lines: info ? info.render.lines : 0,
       points: info ? info.render.points : 0,
       geometries: info ? info.memory.geometries : 0,
       activeHeads: this.activeHeadCount,
       qualityPreset: this.qualityPreset,
+      trailStyle: this.trailStyle,
+      effectiveTrailStyle: this.effectiveTrailStyle,
+      trailWidthKm: this.trailWidthKm,
+      contextVisible: this.contextVisible,
       vertexStride: this.vertexStride,
       pixelRatio: renderer ? renderer.getPixelRatio() : 1,
       inVr: this.sceneEl.is('vr-mode'),

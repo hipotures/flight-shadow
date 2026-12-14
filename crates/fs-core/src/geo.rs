@@ -170,4 +170,24 @@ mod tests {
         let north = lat_lon_to_h3(50.4827, 19.7848, Resolution::Four).unwrap();
         assert!(cells.contains(&north));
     }
+
+    #[test]
+    fn enu_earth_curvature_separates_from_relative_altitude() {
+        // EPKK (50.077702, 19.7848, 791 ft = 241.1 m) to Katowice EPKT ~66 km NW (50.4743, 19.0800, 1025 ft = 312.4 m)
+        let origin_alt_m = 791.0 * FEET_TO_METERS;
+        let target_alt_m = 1025.0 * FEET_TO_METERS;
+        let enu_target = wgs84_to_enu(50.4743, 19.0800, target_alt_m, 50.077702, 19.7848, origin_alt_m);
+        let enu_surface = wgs84_to_enu(50.4743, 19.0800, origin_alt_m, 50.077702, 19.7848, origin_alt_m);
+
+        // Raw ENU up is negative due to Earth curvature (~ -343 m + 71 m = -272 m)
+        assert!(enu_target[2] < -200.0, "expected curvature drop, got {}", enu_target[2]);
+        assert!(enu_surface[2] < -300.0, "expected surface drop, got {}", enu_surface[2]);
+
+        // Height above curved reference surface is strictly positive (~ +71.3 m)
+        let height_above_surface_m = enu_target[2] - enu_surface[2];
+        assert!(
+            (height_above_surface_m - (target_alt_m - origin_alt_m)).abs() < 1.0,
+            "got {height_above_surface_m}"
+        );
+    }
 }
