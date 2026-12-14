@@ -9,6 +9,8 @@ import {
 } from './api.js';
 import { haversineKm } from './geo.js';
 import { FlightShadowScene } from './scene.js';
+import { VrControllerManager } from './vr-controls.js';
+import { VrPanelRig } from './vr-panels.js';
 
 const state = {
   availability: [],
@@ -32,12 +34,16 @@ const state = {
   lastApiStats: null,
   lastGpuStats: null,
   selectedSegment: null,
+  selectedInspectorText: '',
+  vrPreview: false,
   abortTracks: null,
   abortSearch: null,
   abortSegment: null,
 };
 
 let scene = null;
+let vrPanels = null;
+let vrControls = null;
 
 // DOM references
 const $ = (id) => document.getElementById(id);
@@ -233,7 +239,7 @@ async function handleSelectSegment(segIdx, segMeta) {
     if (data.coverage_disclosure?.touches_dataset_end) partial.push('end boundary');
     const coverageNote = partial.length > 0 ? `Partial (touches ${partial.join(' & ')})` : 'Complete within imported day';
 
-    body.textContent = [
+    const inspectorText = [
       `Callsign: ${cs}`,
       `ICAO:     ${data.segment.aircraft_id.toUpperCase()}  Type: ${ac.aircraft_type || '—'}`,
       `Reg:      ${ac.registration || '—'}`,
@@ -244,6 +250,9 @@ async function handleSelectSegment(segIdx, segMeta) {
       `Coverage: ${coverageNote}`,
       `Query:    ${latencyMs.toFixed(0)} ms`,
     ].join('\n');
+    state.selectedInspectorText = inspectorText;
+    body.textContent = inspectorText;
+    if (vrPanels) vrPanels.markDirty();
   } catch (err) {
     if (err.name !== 'AbortError') {
       body.textContent = `Failed to load segment: ${err.message}`;
@@ -253,10 +262,12 @@ async function handleSelectSegment(segIdx, segMeta) {
 
 function clearSelection() {
   state.selectedSegment = null;
+  state.selectedInspectorText = '';
   if (scene) {
     scene.setSelectedSegmentIndex(-1);
     scene.clearSelectedRoute();
   }
+  if (vrPanels) vrPanels.markDirty();
   $('inspector-panel').hidden = true;
 }
 
@@ -396,9 +407,33 @@ function bindUiEvents() {
     scene.setSpatialScale(s);
   });
 
-  // Camera presets
+  // Camera presets & VR quality
   document.querySelectorAll('[data-cam]').forEach((btn) => {
     btn.addEventListener('click', () => scene.setCameraPreset(btn.dataset.cam, state.radiusKm));
+  });
+
+  $('quality-select').addEventListener('change', (e) => {
+    scene.setQualityPreset(e.target.value);
+    if (vrPanels) vrPanels.markDirty();
+  });
+
+  $('btn-vr-preview').addEventListener('click', () => {
+    state.vrPreview = !state.vrPreview;
+    if (state.vrPreview) {
+      vrControls.onEnterVr();
+      // Keep desktop orbit camera centered on the room-scale VR diorama + spatial panels
+      scene.orbitTarget.set(0, 1.15, -1.6);
+      scene.orbitYaw = 0.0;
+      scene.orbitPitch = 0.14;
+      scene.orbitDist = 2.6;
+      scene.applyCamera();
+      $('ui-layer').hidden = false;
+      $('btn-vr-preview').textContent = 'Exit Preview';
+    } else {
+      vrControls.onExitVr();
+      scene.setCameraPreset('fountain', state.radiusKm);
+      $('btn-vr-preview').textContent = 'VR Panels';
+    }
   });
 
   // Playback, speed, playhead scrubber, and independent exposure slider
@@ -452,6 +487,139 @@ async function boot() {
 
   const initScene = async () => {
     scene = new FlightShadowScene(sceneEl, worldEl, rigEl, camEl, handleSelectSegment);
+    const panelsEl = $('panels');
+
+    const vrActions = {
+      getState: () => state,
+      getWindowBoundsMs,
+      getMetrics: () => ({
+        api: state.lastApiStats,
+        gpu: state.lastGpuStats,
+        render: scene.getRenderMetrics(),
+        pointCount: state.dataset ? state.dataset.pointCount : 0,
+        segmentCount: state.dataset ? state.dataset.segmentCount : 0,
+      }),
+      getSelectedInspectorText: () => state.selectedInspectorText,
+      formatClock: () => {
+        const { startMs, endMs } = getWindowBoundsMs();
+        return state.staticMode
+          ? `${formatHm(startMs)}–${formatHm(endMs)} UTC`
+          : formatUtcTimestamp(startMs + state.playheadSec * 1000);
+      },
+      searchAirports: (q) => searchAirports(q, 5),
+      selectAirport: (code) => selectAirport(code, true),
+      setDayUtc: (day) => {
+        state.dayUtc = day;
+        $('date-select').value = day;
+        loadRegionalTracks();
+      },
+      setRadius: (rKm) => {
+        state.radiusKm = rKm;
+        $('radius-select').value = String(rKm);
+        if (state.airport) scene.setAirportReference(state.airport, state.runways, rKm);
+        loadRegionalTracks();
+      },
+      setWindowWidth: (sec) => {
+        state.windowWidthSec = sec;
+        $('window-width-select').value = String(sec);
+        loadRegionalTracks();
+      },
+      stepWindowStart: (deltaH) => {
+        state.windowStartHour = Math.max(0, Math.min(23, state.windowStartHour + deltaH));
+        $('window-start-slider').value = String(state.windowStartHour);
+        $('window-start-val').textContent = `${String(state.windowStartHour).padStart(2, '0')}:00`;
+        loadRegionalTracks();
+      },
+      togglePlay: () => {
+        state.playing = !state.playing;
+        $('btn-play').textContent = state.playing ? 'Pause' : 'Play';
+      },
+      setSpeed: (spd) => {
+        state.playbackSpeed = spd;
+        $('speed-select').value = String(spd);
+      },
+      setPlayheadFrac: (f) => {
+        const { startMs, endMs } = getWindowBoundsMs();
+        state.playheadSec = f * Math.max(1, (endMs - startMs) / 1000);
+        scene.setTemporalParams({ playheadSec: state.playheadSec });
+        updateClockAndScrubber();
+      },
+      setPlayheadSec: (sec) => {
+        state.playheadSec = sec;
+        scene.setTemporalParams({ playheadSec: state.playheadSec });
+        updateClockAndScrubber();
+      },
+      setExposureMinutes: (min) => {
+        state.exposureSec = Math.max(1, Math.min(1440, min)) * 60;
+        $('exposure-slider').value = String(Math.round(state.exposureSec / 60));
+        $('exposure-val').textContent = formatExposure(state.exposureSec);
+        scene.setTemporalParams({ exposureSec: state.exposureSec });
+      },
+      setStaticMode: (isStatic) => {
+        state.staticMode = isStatic;
+        $('mode-select').value = isStatic ? 'static' : 'replay';
+        scene.setTemporalParams({ staticMode: isStatic });
+        updateClockAndScrubber();
+      },
+      setColorMode: (m) => {
+        state.colorMode = m;
+        $('color-select').value = String(m);
+        scene.setTemporalParams({ colorMode: m });
+      },
+      cycleColorMode: () => {
+        state.colorMode = (state.colorMode + 1) % 3;
+        $('color-select').value = String(state.colorMode);
+        scene.setTemporalParams({ colorMode: state.colorMode });
+        if (vrPanels) vrPanels.markDirty();
+      },
+      stepWorldScale: (mult) => {
+        const cur = worldEl.object3D.scale.x;
+        const next = Math.max(0.005, Math.min(0.25, cur * mult));
+        worldEl.object3D.scale.setScalar(next);
+      },
+      stepVerticalScale: (delta) => {
+        const next = Math.max(0.5, Math.min(6.0, scene.verticalScale + delta));
+        scene.setVerticalScale(next);
+        $('vscale-slider').value = String(next);
+        $('vscale-val').textContent = `${next.toFixed(2)}×`;
+      },
+      stepIntensity: (delta) => {
+        state.intensity = Math.max(0.3, Math.min(2.6, state.intensity + delta));
+        $('intensity-slider').value = String(state.intensity);
+        $('intensity-val').textContent = `${state.intensity.toFixed(2)}×`;
+        scene.setTemporalParams({ intensity: state.intensity });
+      },
+      getQualityPreset: () => scene.qualityPreset,
+      setQualityPreset: (preset) => {
+        scene.setQualityPreset(preset);
+        $('quality-select').value = preset;
+      },
+      recenter: () => vrControls && vrControls.recenterPanels(),
+      exitVr: () => {
+        if (sceneEl.is('vr-mode')) sceneEl.exitVR();
+        else if (state.vrPreview) $('btn-vr-preview').click();
+      },
+      zoomSelectedRoute: () => {
+        if (sceneEl.is('vr-mode') || state.vrPreview) {
+          worldEl.object3D.scale.setScalar(0.006);
+        } else {
+          scene.setCameraPreset('route', state.radiusKm);
+        }
+      },
+      clearSelection,
+    };
+
+    vrPanels = new VrPanelRig(window.THREE, panelsEl.object3D, vrActions);
+    vrControls = new VrControllerManager(
+      window.THREE,
+      sceneEl,
+      rigEl,
+      camEl,
+      worldEl.object3D,
+      vrPanels,
+      scene,
+      vrActions
+    );
 
     // Register A-Frame tick component (VRiemann pattern)
     let statsAccum = 0;
@@ -459,6 +627,7 @@ async function boot() {
       tick: function (_time, dtMs) {
         if (!scene) return;
         scene.tick(dtMs);
+        if (vrControls) vrControls.tick(dtMs);
 
         if (state.playing && !state.staticMode && state.dataset) {
           const { startMs, endMs } = getWindowBoundsMs();
@@ -474,7 +643,12 @@ async function boot() {
         statsAccum += dtMs;
         if (statsAccum >= 250) {
           statsAccum = 0;
+          scene.evaluateAdaptiveQuality();
           updateStatsPanel();
+          if (vrPanels && vrPanels.root.visible) {
+            vrPanels.markDirty();
+            vrPanels.update();
+          }
         }
       },
     });
@@ -482,10 +656,13 @@ async function boot() {
 
     bindUiEvents();
 
-    // Expose programmatic hook for reproducible headless benchmarking & screenshots
+    // Expose programmatic hook for reproducible headless benchmarking, VR simulation & screenshots
     window.__FS_APP__ = {
       state,
       scene,
+      vrPanels,
+      vrControls,
+      vrActions,
       selectAirport,
       loadRegionalTracks,
       handleSelectSegment,

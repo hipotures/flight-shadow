@@ -39,12 +39,15 @@ Acceptance: representative queries return correctly grouped and time-ordered obs
 
 Acceptance: a recognizable airport fountain effect, with readable geometry at different exposure durations. No realistic aircraft models required.
 
-## M3 — VR interaction
+## M3 — VR interaction (Implemented; pending physical Quest 3 sign-off)
 
-- [ ] Confirm the target headset and browser compatibility with the selected A-Frame / Three.js / WebXR stack; inspect VRiemann first.
-- [ ] Implement airport teleportation, free observation and scale controls.
-- [ ] Map interval movement and resizing to controllers.
-- [ ] Verify selection, replay and comfortable performance on the chosen headset.
+See [vr-quest3.md](vr-quest3.md) for controller mappings, 72 Hz adaptive quality controls, HTTPS setup, automated WebXR simulation results, and the physical Quest 3 acceptance checklist.
+
+- [x] Establish WebXR-compatible A-Frame `1.7.0` / Three.js `r173` scene and canvas-backed spatial panels following VRiemann (`web/static/vr-panels.js`, `web/static/vr-controls.js`).
+- [x] Implement headset-only airport search keyboard, teleportation, UTC date selection, free comfort navigation (strafe, `±30°` snap-turn, elevator), 1-hand diorama grab, and 2-hand world scaling.
+- [x] Map interval movement, independent exposure resizing, and two-hand time/exposure sculpting to Meta Quest 3 Touch Plus controllers.
+- [x] Add 72 Hz (`13.9 ms`) performance instrumentation, adaptive/manual VR quality presets, and documented local HTTPS reverse proxy setup (`scripts/run-https-proxy.sh`).
+- [ ] Complete physical Meta Quest 3 acceptance checklist on the target headset (stereo 72 Hz frame timing and optical comfort).
 
 ## M4 — Multiresolution flow and larger archives
 
@@ -53,6 +56,17 @@ Acceptance: a recognizable airport fountain effect, with readable geometry at di
 - [ ] Benchmark one week, then one month, before committing to a year or more.
 - [ ] Evaluate storage and ingestion capacity against available SSD space.
 - [ ] Consider additional data sources or live traffic only after historical workflow is stable.
+
+## M5 — Live Sky & Georeferenced Mixed Reality (Planned)
+
+See [live-sky.md](live-sky.md) for the full design specification.
+
+- [ ] Implement a pluggable live ADS-B provider abstraction in Rust (`readsb`/`tar1090` local feed or approved public API).
+- [ ] Add observer location profiles (WGS84 coordinates, elevation, and optional reference landmarks).
+- [ ] Implement true-north sightline calibration and fine yaw trim in WebXR `immersive-ar` passthrough mode on Meta Quest 3.
+- [ ] Project live aircraft onto the real sky via `WGS84 -> ECEF -> ENU` with latency-aware kinematic prediction, angular uncertainty rings, and stale-data handling.
+- [ ] Support selecting live aircraft markers with Touch Plus controllers to inspect real-time ADS-B metadata, and optionally overlaying historical trajectories on the real sky.
+- [ ] Maintain explicit visual and textual differentiation between measured, predicted, and historical positions.
 
 ## First benchmark protocol
 

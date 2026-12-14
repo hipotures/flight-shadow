@@ -49,6 +49,10 @@ export class FlightShadowScene {
     this.staticMode = false;
     this.intensity = 1.0;
     this.colorMode = 0; // 0 = flow, 1 = altitude, 2 = age
+    this.qualityPreset = 'auto';
+    this.vertexStride = 1;
+    this.adaptiveLowCount = 0;
+    this.adaptiveHighCount = 0;
 
     // Desktop orbit camera state (operates on #rig & #cam without breaking WebXR)
     this.orbitTarget = new this.THREE.Vector3(0, 1.5, 0);
@@ -408,10 +412,20 @@ export class FlightShadowScene {
     this.sceneCoords = coords;
 
     // Count line segments strictly inside each trajectory segment (never bridging gaps!)
+    // Respect vertexStride for performance/adaptive VR quality presets while always preserving endpoints.
+    const stride = this.vertexStride;
     let totalEdges = 0;
     for (let s = 0; s < dataset.segments.length; s++) {
       const c = dataset.segments[s].count;
-      if (c >= 2) totalEdges += c - 1;
+      if (c >= 2) {
+        if (stride <= 1 || c <= 4) {
+          totalEdges += c - 1;
+        } else {
+          let steps = 0;
+          for (let i = 0; i < c - 1; i += stride) steps++;
+          totalEdges += steps;
+        }
+      }
     }
 
     const vCount = totalEdges * 2;
@@ -427,9 +441,10 @@ export class FlightShadowScene {
       const seg = dataset.segments[s];
       const start = seg.offset;
       const end = start + seg.count;
-      for (let i = start; i + 1 < end; i++) {
+      const step = stride <= 1 || seg.count <= 4 ? 1 : stride;
+      for (let i = start; i + 1 < end; i += step) {
         const i0 = i;
-        const i1 = i + 1;
+        const i1 = Math.min(i + step, end - 1);
 
         pos[v * 3] = coords[i0 * 3];
         pos[v * 3 + 1] = coords[i0 * 3 + 1];
@@ -773,6 +788,139 @@ export class FlightShadowScene {
     }
   }
 
+  /**
+   * 3D world-space ray picking for VR laser pointers (Meta Quest 3 Touch Plus).
+   * Finds the closest visible active aircraft particle or trail vertex to the laser ray.
+   */
+  pickByRay(rayOrigin, rayDir) {
+    if (!this.dataset || !this.sceneCoords || !this.onSelectSegment) return -1;
+    const THREE = this.THREE;
+    const pWorld = new THREE.Vector3();
+    const toPt = new THREE.Vector3();
+    const matWorld = this.worldObj.matrixWorld;
+    this.worldObj.updateMatrixWorld(true);
+
+    let bestSeg = -1;
+    let bestAngle = 0.065; // ~3.7 deg laser cone
+
+    // 1. Check active head particles first
+    for (let i = 0; i < this.activeHeadCount; i++) {
+      pWorld.set(
+        this.headPos[i * 3],
+        this.headPos[i * 3 + 1] * this.verticalScale,
+        this.headPos[i * 3 + 2]
+      ).applyMatrix4(matWorld);
+      toPt.subVectors(pWorld, rayOrigin);
+      const dist = toPt.length();
+      if (dist < 0.05) continue;
+      const proj = toPt.dot(rayDir);
+      if (proj <= 0) continue;
+      const perp = Math.sqrt(Math.max(0, dist * dist - proj * proj));
+      const angle = perp / proj;
+      if (angle < bestAngle) {
+        bestAngle = angle;
+        bestSeg = this.headSegMap[i];
+      }
+    }
+
+    // 2. Fallback: sample visible trail vertices
+    if (bestSeg < 0) {
+      const ds = this.dataset;
+      const coords = this.sceneCoords;
+      const stride = Math.max(1, Math.floor(ds.pointCount / 20000));
+      for (let s = 0; s < ds.segments.length; s++) {
+        const seg = ds.segments[s];
+        const end = seg.offset + seg.count;
+        for (let i = seg.offset; i < end; i += stride) {
+          if (!this.staticMode) {
+            const age = this.playheadSec - ds.tOffsetSec[i];
+            if (age < 0 || age > this.exposureSec) continue;
+          }
+          pWorld.set(
+            coords[i * 3],
+            coords[i * 3 + 1] * this.verticalScale,
+            coords[i * 3 + 2]
+          ).applyMatrix4(matWorld);
+          toPt.subVectors(pWorld, rayOrigin);
+          const dist = toPt.length();
+          if (dist < 0.05) continue;
+          const proj = toPt.dot(rayDir);
+          if (proj <= 0) continue;
+          const perp = Math.sqrt(Math.max(0, dist * dist - proj * proj));
+          const angle = perp / proj;
+          if (angle < bestAngle) {
+            bestAngle = angle;
+            bestSeg = s;
+          }
+        }
+      }
+    }
+
+    if (bestSeg >= 0) {
+      this.onSelectSegment(bestSeg, this.dataset.segments[bestSeg]);
+    }
+    return bestSeg;
+  }
+
+  setQualityPreset(preset) {
+    this.qualityPreset = preset;
+    const renderer = this.sceneEl.renderer;
+    const nativeDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let targetDpr = nativeDpr;
+    let targetStride = 1;
+
+    if (preset === 'high') {
+      targetDpr = nativeDpr;
+      targetStride = 1;
+    } else if (preset === 'balanced') {
+      targetDpr = Math.min(nativeDpr, 1.0);
+      targetStride = this.dataset && this.dataset.pointCount > 400000 ? 2 : 1;
+    } else if (preset === 'performance') {
+      targetDpr = 0.85;
+      targetStride = this.dataset && this.dataset.pointCount > 100000 ? 2 : 1;
+    } else {
+      // 'auto': start at native DPR, stride 1 (or 2 for >600k points in VR)
+      targetDpr = nativeDpr;
+      targetStride = this.sceneEl.is('vr-mode') && this.dataset && this.dataset.pointCount > 500000 ? 2 : 1;
+    }
+
+    if (renderer && !this.sceneEl.is('vr-mode')) {
+      renderer.setPixelRatio(targetDpr);
+    }
+    this.headMat.uniforms.uPixelRatio.value = targetDpr;
+
+    if (targetStride !== this.vertexStride) {
+      this.vertexStride = targetStride;
+      if (this.dataset) {
+        this.setRegionalDataset(this.dataset);
+      }
+    }
+  }
+
+  evaluateAdaptiveQuality() {
+    if (this.qualityPreset !== 'auto' || !this.sceneEl.is('vr-mode')) return;
+    if (this.frameTimes.length < 45) return;
+    const avgMs = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    // Target 72 Hz = 13.89 ms budget
+    if (avgMs > 15.5) {
+      this.adaptiveLowCount++;
+      this.adaptiveHighCount = 0;
+      if (this.adaptiveLowCount >= 3 && this.vertexStride < 3 && this.dataset && this.dataset.pointCount > 80000) {
+        this.vertexStride++;
+        this.adaptiveLowCount = 0;
+        this.setRegionalDataset(this.dataset);
+      }
+    } else if (avgMs < 10.5) {
+      this.adaptiveHighCount++;
+      this.adaptiveLowCount = 0;
+      if (this.adaptiveHighCount >= 6 && this.vertexStride > 1) {
+        this.vertexStride--;
+        this.adaptiveHighCount = 0;
+        this.setRegionalDataset(this.dataset);
+      }
+    }
+  }
+
   getRenderMetrics() {
     const renderer = this.sceneEl.renderer;
     const info = renderer ? renderer.info : null;
@@ -788,6 +936,10 @@ export class FlightShadowScene {
       points: info ? info.render.points : 0,
       geometries: info ? info.memory.geometries : 0,
       activeHeads: this.activeHeadCount,
+      qualityPreset: this.qualityPreset,
+      vertexStride: this.vertexStride,
+      pixelRatio: renderer ? renderer.getPixelRatio() : 1,
+      inVr: this.sceneEl.is('vr-mode'),
       jsHeapMb: performance.memory ? performance.memory.usedJSHeapSize / (1024 * 1024) : null,
     };
   }

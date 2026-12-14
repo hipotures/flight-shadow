@@ -10,9 +10,9 @@ FlightShadow is a visual exploration instrument, not a flight simulator, an air 
 
 ## Project status
 
-**Milestones M0, M1, and M2 implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server`), and browser-based A-Frame / Three.js / WebGL desktop visualization prototype (`web/`, styled with The Mechanics `v0.1.12`) are implemented and validated on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk).
+**Milestones M0, M1, M2, and M3 (software + automated VR simulation) implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server` with compact `FSB1` binary tracks), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). Physical Meta Quest 3 headset sign-off remains pending on-device verification.
 
-See [docs/benchmarks.md](docs/benchmarks.md) for M0/M1 ingestion and ClickHouse schema benchmarks, and [docs/m2-validation.md](docs/m2-validation.md) for M2 rendering metrics and screenshots of EPKK and EGLL.
+See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](docs/m2-validation.md) (M2), [docs/vr-quest3.md](docs/vr-quest3.md) (M3), and [docs/live-sky.md](docs/live-sky.md) (planned M5 Live Sky Mixed Reality).
 
 ## Workspace layout
 
@@ -61,6 +61,8 @@ The backend and ingestion tooling use Rust (edition 2024), following the Laravel
 - [Development roadmap and first benchmark](docs/roadmap.md)
 - [M0 & M1 benchmarks and schema decisions](docs/benchmarks.md)
 - [M2 desktop visualization validation and screenshots](docs/m2-validation.md)
+- [M3 Meta Quest 3 WebXR integration and acceptance checklist](docs/vr-quest3.md)
+- [M5 Live Sky & Georeferenced Mixed Reality design](docs/live-sky.md)
 - [Agent contribution instructions](AGENTS.md)
 
 ## Candidate data sources

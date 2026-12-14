@@ -22,6 +22,7 @@
     keyboard-shortcuts="enterVR: false"
   >
     <a-entity id="world" fs-tick></a-entity>
+    <a-entity id="panels"></a-entity>
     <a-entity id="rig" position="0 0 0">
       <a-entity id="cam" camera="near: 0.1; far: 6000; fov: 54" position="0 22 48"></a-entity>
       <a-entity id="lc" laser-controls="hand: left"></a-entity>
@@ -155,8 +156,18 @@
           </div>
         </section>
 
-        <!-- Camera Presets -->
+        <!-- Camera Presets & VR Quality -->
         <section class="fs-section">
+          <div class="fs-label-row">
+            <label class="fs-label" for="quality-select">VR Quality (72 Hz Target)</label>
+            <button id="btn-vr-preview" class="tm-btn tm-btn--sm" data-tm-tip="Preview 3D VR spatial panels on desktop">VR Panels</button>
+          </div>
+          <select id="quality-select" class="tm-select fs-select">
+            <option value="auto" selected>Auto (72 Hz / 13.9 ms)</option>
+            <option value="high">High (Full Stride)</option>
+            <option value="balanced">Balanced</option>
+            <option value="performance">Performance (Low Overdraw)</option>
+          </select>
           <div class="fs-label-row">
             <span class="fs-label">Camera View</span>
             <span class="fs-hint">Drag orbit · Shift+drag pan · Wheel zoom</span>
