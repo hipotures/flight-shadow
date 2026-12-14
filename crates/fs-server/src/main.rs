@@ -64,6 +64,9 @@ async fn main() -> Result<()> {
         user: s.clickhouse_user,
         password: s.clickhouse_password,
     });
+    if let Err(e) = store.ensure_investigations_table().await {
+        tracing::warn!("could not ensure trajectory_investigations table on startup: {e:#}");
+    }
 
     let app = AppState {
         store,

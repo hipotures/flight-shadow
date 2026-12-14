@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use fs_clickhouse::investigations::{CreateInvestigationInput, UpdateInvestigationInput};
 use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
 use fs_clickhouse::{QueryTag, next_id};
 use fs_core::segmentation::{
@@ -681,6 +682,159 @@ async fn get_segment_detail(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct ListInvestigationsQuery {
+    status: Option<String>,
+    #[serde(default = "default_inv_limit")]
+    limit: u32,
+}
+
+fn default_inv_limit() -> u32 {
+    100
+}
+
+async fn create_investigation(
+    State(app): State<AppState>,
+    Json(input): Json<CreateInvestigationInput>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("investigation_create", &req_id, "/api/v1/investigations")
+        .with_detail(format!("icao={}", input.aircraft_id));
+
+    let t_db = Instant::now();
+    let (rec, qid) = app
+        .store
+        .create_investigation_tagged(input, Some(&tag))
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("required") || msg.contains("invalid") || msg.contains("too many") {
+                bad_request(msg)
+            } else {
+                internal_error(e)
+            }
+        })?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    let t_ser = Instant::now();
+    let body = serde_json::to_vec(&json!({ "investigation": rec }))
+        .map_err(|e| internal_error(e.into()))?;
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let timings = StageTimings {
+        db_ms,
+        process_ms: 0.0,
+        serialize_ms,
+        total_ms,
+    };
+    let mut resp = (
+        StatusCode::CREATED,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response();
+    attach_observability_headers(&mut resp, &req_id, &[qid], &timings);
+    Ok(resp)
+}
+
+async fn list_investigations(
+    State(app): State<AppState>,
+    Query(q): Query<ListInvestigationsQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("investigation_list", &req_id, "/api/v1/investigations");
+
+    let t_db = Instant::now();
+    let (rows, qid) = app
+        .store
+        .list_investigations_tagged(q.status.as_deref(), q.limit, Some(&tag))
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("invalid") {
+                bad_request(msg)
+            } else {
+                internal_error(e)
+            }
+        })?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+    json_with_observability(
+        json!({ "count": rows.len(), "investigations": rows }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
+}
+
+async fn get_investigation(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("investigation_get", &req_id, "/api/v1/investigations/{id}")
+        .with_detail(format!("id={id}"));
+
+    let t_db = Instant::now();
+    let (rec_opt, qid) = app
+        .store
+        .get_investigation_tagged(&id, Some(&tag))
+        .await
+        .map_err(internal_error)?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+    let rec = rec_opt.ok_or_else(|| not_found(format!("investigation '{id}' not found")))?;
+
+    json_with_observability(
+        json!({ "investigation": rec }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
+}
+
+async fn update_investigation(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(patch_input): Json<UpdateInvestigationInput>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let tag = QueryTag::new("investigation_update", &req_id, "/api/v1/investigations/{id}")
+        .with_detail(format!("id={id}"));
+
+    let t_db = Instant::now();
+    let (rec_opt, qid) = app
+        .store
+        .update_investigation_tagged(&id, patch_input, Some(&tag))
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("invalid") {
+                bad_request(msg)
+            } else {
+                internal_error(e)
+            }
+        })?;
+    let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+    let rec = rec_opt.ok_or_else(|| not_found(format!("investigation '{id}' not found")))?;
+
+    json_with_observability(
+        json!({ "investigation": rec }),
+        &req_id,
+        &[qid],
+        t0,
+        db_ms,
+        0.0,
+    )
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -717,6 +871,14 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/tracks/regional", get(query_regional_tracks))
         .route("/api/v1/tracks/regional.bin", get(query_regional_tracks_bin))
         .route("/api/v1/segments/{segment_id}", get(get_segment_detail))
+        .route(
+            "/api/v1/investigations",
+            get(list_investigations).post(create_investigation),
+        )
+        .route(
+            "/api/v1/investigations/{id}",
+            get(get_investigation).patch(update_investigation),
+        )
         .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             let headers = response.headers_mut();
