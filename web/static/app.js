@@ -1783,7 +1783,7 @@ async function boot() {
           await sceneEl.enterAR();
         } else {
           const session = await navigator.xr.requestSession('immersive-ar', {
-            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+            optionalFeatures: ['unbounded', 'local-floor', 'hand-tracking'],
           });
           activeArSession = session;
           if (sceneEl.renderer) {
