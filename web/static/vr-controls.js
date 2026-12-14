@@ -195,9 +195,14 @@ export class VrControllerManager {
         if (this.leftThumbLatched || now - this.lastLabelToggleMs < 220) return;
         this.leftThumbLatched = true;
         this.lastLabelToggleMs = now;
-        this.actions.toggleLabelsVisible();
+        if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive() && this.actions.toggleLiveLabels) {
+          this.actions.toggleLiveLabels();
+        } else {
+          this.actions.toggleLabelsVisible();
+        }
         this._pulseHaptic('left', 0.22, 24);
         this.panelRig.markDirty();
+        this.panelRig.update();
       });
       this.lcEl.addEventListener('thumbstickup', () => {
         this.leftThumbLatched = false;
@@ -490,6 +495,7 @@ export class VrControllerManager {
         hit.widget.onClick();
         this._pulseHaptic(hand, 0.26, 28);
         this.panelRig.markDirty();
+        this.panelRig.update();
         if (hit.widget.holdable) {
           this.activeHold = {
             hand,
@@ -506,6 +512,7 @@ export class VrControllerManager {
         hit.widget.onChange(hit.frac);
         this._pulseHaptic(hand, 0.18, 20);
         this.panelRig.markDirty();
+        this.panelRig.update();
         return;
       }
       // Clicked panel background — consume without picking anything behind the panel

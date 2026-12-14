@@ -1336,6 +1336,39 @@ async fn get_live_stream(
         .into_response())
 }
 
+#[derive(Deserialize)]
+struct LiveRouteQuery {
+    callsign: String,
+    aircraft_type: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+}
+
+async fn get_live_route(
+    State(app): State<AppState>,
+    Query(q): Query<LiveRouteQuery>,
+) -> ApiResponse {
+    let t0 = Instant::now();
+    let req_id = next_id("req");
+    let info = app
+        .live_hub
+        .lookup_route(
+            &q.callsign,
+            q.aircraft_type.as_deref(),
+            q.lat.unwrap_or(50.0777),
+            q.lon.unwrap_or(19.7848),
+        )
+        .await;
+    json_with_observability(
+        serde_json::to_value(info).unwrap_or_default(),
+        &req_id,
+        &[],
+        t0,
+        0.0,
+        0.0,
+    )
+}
+
 async fn post_live_calibrate(Json(body): Json<CalibrateBody>) -> ApiResponse {
     let t0 = Instant::now();
     let req_id = next_id("req");
@@ -1487,6 +1520,7 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/live/provider", post(post_live_provider))
         .route("/api/v1/live/snapshot", get(get_live_snapshot))
         .route("/api/v1/live/stream", get(get_live_stream))
+        .route("/api/v1/live/route", get(get_live_route))
         .route("/api/v1/live/calibrate", post(post_live_calibrate))
         .route(
             "/api/v1/observer-profiles",

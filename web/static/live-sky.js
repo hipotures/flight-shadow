@@ -190,10 +190,17 @@ export class LiveSkyLayer {
       showLabels: true,
       showTrails: true,
       brightness: 1.0,
+      nightDim: false,
+      approachOnly: false,
       radiusKm: 100,
       historicalOverlay: false,
       historicalOpacity: 0.35,
     };
+
+    // Nearest major airport for "Approaching nearest airport" filter
+    this.nearestAirport = null;
+    this.routeCache = new Map();
+    this.renderedSkyPositions = []; // [{ icao, worldPos: THREE.Vector3 }]
 
     // Active aircraft state map: icao_hex -> { data, blendFromEnu, blendStartMs, trail: [] }
     this.aircraftMap = new Map();
@@ -521,9 +528,74 @@ export class LiveSkyLayer {
   setObserverProfile(profile) {
     this.activeProfile = profile;
     this._rebuildLandmarkBeacons();
+    this._refreshNearestAirport();
     if (this.active) {
       this.connectStream();
     }
+  }
+
+  async _refreshNearestAirport() {
+    if (!this.activeProfile) return;
+    try {
+      const r = await fetch(
+        `/api/v1/airports/nearby?lat=${this.activeProfile.lat_deg.toFixed(5)}&lon=${this.activeProfile.lon_deg.toFixed(5)}&radius_km=60&mode=major`,
+      );
+      if (!r.ok) return;
+      const j = await r.json();
+      const first = (j.airports || [])[0];
+      if (first && first.airport) {
+        const ap = first.airport;
+        this.nearestAirport = {
+          code: ap.icao_code || ap.ident,
+          name: ap.name,
+          lat_deg: ap.latitude_deg,
+          lon_deg: ap.longitude_deg,
+          distance_km: first.distance_km,
+        };
+        this._emitStatus();
+      }
+    } catch {}
+  }
+
+  /**
+   * Heuristic check: is `ac` likely approaching `this.nearestAirport`?
+   * True when within 55 km, below 5000 m (or descending <= -150 fpm), and heading
+   * within +-65 degrees of the bearing from aircraft to the airport.
+   */
+  isApproachingNearestAirport(ac) {
+    const ap = this.nearestAirport;
+    if (!ap || ac.on_ground) return false;
+    const dLat = (ap.lat_deg - ac.measured_lat_deg) * 111.132;
+    const dLon = (ap.lon_deg - ac.measured_lon_deg) * 111.32 * Math.cos((ap.lat_deg * Math.PI) / 180);
+    const distKm = Math.hypot(dLat, dLon);
+    if (distKm > 55 || distKm < 0.8) return false;
+    const lowOrDesc =
+      (ac.alt_m != null && ac.alt_m < 5000) ||
+      (ac.vertical_rate_fpm != null && ac.vertical_rate_fpm <= -150);
+    if (!lowOrDesc) return false;
+    if (ac.track_deg == null || !Number.isFinite(ac.track_deg)) return true;
+    const bearingToAp = ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360;
+    let diff = Math.abs(((ac.track_deg - bearingToAp + 540) % 360) - 180);
+    return diff <= 65;
+  }
+
+  selectNearestApproaching() {
+    let best = null;
+    let bestDist = Infinity;
+    for (const [icao, entry] of this.aircraftMap.entries()) {
+      const ac = entry.data;
+      if (!this.isApproachingNearestAirport(ac)) continue;
+      const d = ac.slant_range_m || 1e9;
+      if (d < bestDist) {
+        bestDist = d;
+        best = icao;
+      }
+    }
+    if (best) {
+      this.selectAircraft(best);
+      return best;
+    }
+    return null;
   }
 
   _rebuildLandmarkBeacons() {
@@ -744,7 +816,8 @@ export class LiveSkyLayer {
     const nowUtcMs = Date.now();
     const nowPerf = t0;
     const markerScale = this.prefs.markerScale || 1.0;
-    const brightness = this.prefs.brightness || 1.0;
+    const brightness = (this.prefs.brightness || 1.0) * (this.prefs.nightDim ? 0.45 : 1.0);
+    this.horizonLine.material.opacity = this.prefs.nightDim ? 0.2 : this.passthroughMode ? 0.55 : 0.42;
 
     let idx = 0;
     let vecOffset = 0;
@@ -755,12 +828,18 @@ export class LiveSkyLayer {
 
     const labelCandidates = [];
     this.orderedIcaos.length = 0;
+    this.renderedSkyPositions.length = 0;
 
     for (const [icao, entry] of this.aircraftMap.entries()) {
       if (idx >= MAX_LIVE_INSTANCES) break;
       const ac = entry.data;
       const pred = extrapolateEnu(ac, nowUtcMs);
       if (pred.freshness === 'EXPIRED') continue;
+
+      const isApproaching = this.isApproachingNearestAirport(ac);
+      if (this.prefs.approachOnly && !isApproaching && icao !== this.selectedIcao) {
+        continue;
+      }
 
       // Exponentially decay residual correction while continuously extrapolating every frame
       const dtSec = Math.min(0.25, Math.max(0.0, (nowPerf - (entry.lastTickPerfMs || nowPerf)) / 1000));
@@ -791,8 +870,10 @@ export class LiveSkyLayer {
       const isHov = icao === this.hoveredIcao;
       const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale;
 
-      // Color by freshness & altitude state (daylight-legible)
+      // Color by freshness, approach highlight & altitude state (daylight-legible)
       if (isSel) {
+        this._tmpColor.setHex(0xfef08a);
+      } else if (isApproaching) {
         this._tmpColor.setHex(0xfbbf24);
       } else if (pred.freshness === 'LIVE') {
         this._tmpColor.setHex(ac.alt_source === 'unknown' ? 0xe879f9 : 0x22d3ee);
@@ -866,13 +947,14 @@ export class LiveSkyLayer {
       }
 
       this.orderedIcaos.push(icao);
-      if (this.prefs.showLabels || isSel || isHov) {
+      this.renderedSkyPositions.push({ icao, localPos: [px, py, pz] });
+      if (this.prefs.showLabels) {
         labelCandidates.push({
           icao,
           ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
           freshness: pred.freshness,
           pos: [px, py, pz],
-          priority: (isSel ? -1e9 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
+          priority: (isSel ? -1e9 : isApproaching ? -1e7 : isHov ? -1e8 : 0) + (ac.slant_range_m || 1e6),
           isSel,
         });
       }
@@ -911,10 +993,12 @@ export class LiveSkyLayer {
       if (i < maxLabels && i < labelCandidates.length) {
         const c = labelCandidates[i];
         this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel);
+        sp.userData.icao = c.icao;
         sp.position.set(c.pos[0], c.pos[1] + 9.5 * markerScale, c.pos[2]);
         sp.scale.set(28 * markerScale, 8.4 * markerScale, 1);
         sp.visible = true;
       } else {
+        sp.userData.icao = null;
         sp.visible = false;
       }
     }
@@ -924,24 +1008,96 @@ export class LiveSkyLayer {
   }
 
   /**
-   * Raycast a world-space ray against the batched live aircraft reticles.
-   * Returns the matched aircraft record or null.
+   * Raycast a world-space ray against:
+   *  1) Visible aircraft callout label sprites (`labelPool`),
+   *  2) Batched live aircraft reticles (`reticleMesh`),
+   *  3) Angular cone snap (<= 4.0 degrees) so pointing at distant aircraft in VR/AR is effortless!
    */
   pickWithRay(raycaster) {
-    if (!this.active || this.reticleMesh.count === 0) return null;
-    const hits = raycaster.intersectObject(this.reticleMesh, false);
-    if (!hits.length || hits[0].instanceId == null) return null;
-    const icao = this.orderedIcaos[hits[0].instanceId];
-    if (!icao) return null;
-    const entry = this.aircraftMap.get(icao);
-    return entry ? { icao, data: entry.data, point: hits[0].point, distance: hits[0].distance } : null;
+    if (!this.active) return null;
+    this.root.updateMatrixWorld(true);
+
+    // 1. Direct hit on any visible callout label sprite
+    const visLabels = this.labelPool.filter((sp) => sp.visible && sp.userData.icao);
+    if (visLabels.length > 0) {
+      const lHits = raycaster.intersectObjects(visLabels, false);
+      if (lHits.length > 0) {
+        const icao = lHits[0].object.userData.icao;
+        const entry = this.aircraftMap.get(icao);
+        if (entry) {
+          return { icao, data: entry.data, point: lHits[0].point, distance: lHits[0].distance };
+        }
+      }
+    }
+
+    // 2. Direct hit on instanced aircraft reticle
+    if (this.reticleMesh.count > 0) {
+      const hits = raycaster.intersectObject(this.reticleMesh, false);
+      if (hits.length && hits[0].instanceId != null) {
+        const icao = this.orderedIcaos[hits[0].instanceId];
+        const entry = icao ? this.aircraftMap.get(icao) : null;
+        if (entry) {
+          return { icao, data: entry.data, point: hits[0].point, distance: hits[0].distance };
+        }
+      }
+    }
+
+    // 3. Forgiving angular snap (<= 4.0 deg) for comfortable VR controller pointing
+    const rayOrigin = raycaster.ray.origin;
+    const rayDir = raycaster.ray.direction;
+    const cosThresh = Math.cos((4.0 * Math.PI) / 180);
+    let bestIcao = null;
+    let bestCos = cosThresh;
+    let bestPt = null;
+    const wp = new this.THREE.Vector3();
+    const toTarget = new this.THREE.Vector3();
+    for (const item of this.renderedSkyPositions) {
+      wp.set(item.localPos[0], item.localPos[1], item.localPos[2]).applyMatrix4(this.root.matrixWorld);
+      toTarget.copy(wp).sub(rayOrigin);
+      const dist = toTarget.length();
+      if (dist < 1) continue;
+      toTarget.divideScalar(dist);
+      const c = toTarget.dot(rayDir);
+      if (c > bestCos) {
+        bestCos = c;
+        bestIcao = item.icao;
+        bestPt = wp.clone();
+      }
+    }
+    if (bestIcao) {
+      const entry = this.aircraftMap.get(bestIcao);
+      if (entry) {
+        return { icao: bestIcao, data: entry.data, point: bestPt, distance: bestPt.distanceTo(rayOrigin) };
+      }
+    }
+    return null;
   }
 
   selectAircraft(icao) {
     this.selectedIcao = icao || null;
     const entry = icao ? this.aircraftMap.get(icao) : null;
+    if (entry && entry.data.callsign && !this.routeCache.has(entry.data.callsign)) {
+      const ac = entry.data;
+      const qs = new URLSearchParams({
+        callsign: ac.callsign,
+        aircraft_type: ac.aircraft_type || '',
+        lat: String(ac.measured_lat_deg || 0),
+        lon: String(ac.measured_lon_deg || 0),
+      });
+      fetch(`/api/v1/live/route?${qs.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((routeInfo) => {
+          if (routeInfo) {
+            this.routeCache.set(ac.callsign, routeInfo);
+            if (this.selectedIcao === icao && this.callbacks.onSelectAircraft) {
+              this.callbacks.onSelectAircraft(this.getSelectedAircraft());
+            }
+          }
+        })
+        .catch(() => {});
+    }
     if (this.callbacks.onSelectAircraft) {
-      this.callbacks.onSelectAircraft(entry ? entry.data : null);
+      this.callbacks.onSelectAircraft(this.getSelectedAircraft());
     }
   }
 
@@ -950,7 +1106,15 @@ export class LiveSkyLayer {
     const entry = this.aircraftMap.get(this.selectedIcao);
     if (!entry) return null;
     const pred = extrapolateEnu(entry.data, Date.now());
-    return { ...entry.data, freshness: pred.freshness, observation_age_s: pred.ageS, prediction_age_s: pred.predAgeS };
+    const route = entry.data.callsign ? this.routeCache.get(entry.data.callsign) || null : null;
+    return {
+      ...entry.data,
+      freshness: pred.freshness,
+      observation_age_s: pred.ageS,
+      prediction_age_s: pred.predAgeS,
+      route,
+      is_approaching: this.isApproachingNearestAirport(entry.data),
+    };
   }
 
   _emitStatus() {

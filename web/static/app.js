@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.1';
-import { FlightShadowScene } from './scene.js?v=5.1';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.2';
+import { FlightShadowScene } from './scene.js?v=5.2';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.1';
-import { VrPanelRig } from './vr-panels.js?v=5.1';
+import { VrControllerManager } from './vr-controls.js?v=5.2';
+import { VrPanelRig } from './vr-panels.js?v=5.2';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1459,7 +1459,14 @@ async function boot() {
           scene.setCameraPreset('route', state.radiusKm);
         }
       },
-      clearSelection,
+      clearSelection: () => {
+        clearSelection();
+        if (liveSky) liveSky.selectAircraft(null);
+        if (vrPanels) {
+          vrPanels.markDirty();
+          vrPanels.update();
+        }
+      },
       isLiveSkyActive: () => Boolean(liveSky && liveSky.active),
       toggleLiveSkyMode: () => setAppMode(liveSky && liveSky.active ? 'historical' : 'live'),
       isLiveCalibrationArmed: () => Boolean(state.liveCalArmed),
@@ -1515,9 +1522,37 @@ async function boot() {
           calibration: liveSky.calibration,
           showLabels: liveSky.prefs.showLabels,
           showTrails: liveSky.prefs.showTrails,
+          approachOnly: liveSky.prefs.approachOnly,
+          nightDim: liveSky.prefs.nightDim,
+          nearestAirport: liveSky.nearestAirport,
           historicalOverlay: liveSky.prefs.historicalOverlay,
           markerScale: liveSky.prefs.markerScale,
         };
+      },
+      toggleLiveApproachOnly: () => {
+        if (!liveSky) return;
+        liveSky.prefs.approachOnly = !liveSky.prefs.approachOnly;
+        if ($('live-approach-toggle')) $('live-approach-toggle').checked = liveSky.prefs.approachOnly;
+        if (vrPanels) {
+          vrPanels.markDirty();
+          vrPanels.update();
+        }
+      },
+      selectNearestApproaching: () => {
+        if (!liveSky) return;
+        liveSky.selectNearestApproaching();
+        if (vrPanels) {
+          vrPanels.markDirty();
+          vrPanels.update();
+        }
+      },
+      toggleLiveNightDim: () => {
+        if (!liveSky) return;
+        liveSky.prefs.nightDim = !liveSky.prefs.nightDim;
+        if (vrPanels) {
+          vrPanels.markDirty();
+          vrPanels.update();
+        }
       },
       getSelectedLiveAircraft: () => (liveSky ? liveSky.getSelectedAircraft() : null),
       cycleLiveProfile: () => {
@@ -1633,9 +1668,14 @@ async function boot() {
           ? formatVerticalRate(ac.vertical_rate_fpm, state.unitProfile)
           : '—';
       const distStr = formatDistance((ac.slant_range_m || 0) / 1000, state.unitProfile);
+      const routeStr = ac.route?.route_codes || (ac.callsign ? 'Looking up…' : '—');
+      const typeStr = ac.route?.aircraft_type_name
+        ? `${ac.route.aircraft_type_name} (${ac.aircraft_type || ''})`
+        : ac.aircraft_type || '—';
       body.textContent = [
         `Callsign : ${ac.callsign || '—'}  (${ac.icao_hex.toUpperCase()})`,
-        `Aircraft : ${ac.aircraft_type || '—'}  Reg: ${ac.registration || '—'}`,
+        `Route    : ${routeStr}${ac.is_approaching ? '  [APPROACH]' : ''}`,
+        `Aircraft : ${typeStr}  Reg: ${ac.registration || '—'}`,
         `Altitude : ${altStr}`,
         `Speed    : ${spdStr}  Hdg: ${ac.track_deg != null ? Math.round(ac.track_deg) + '°' : '—'}`,
         `VertRate : ${vrStr}`,
@@ -1644,6 +1684,10 @@ async function boot() {
         `Provider : ${ac.provider_id}  Unc: ±${ac.estimated_ang_uncertainty_deg?.toFixed(2) ?? '—'}°`,
         `Note     : ${ac.uncertainty_note || 'Observational only'}`,
       ].join('\n');
+      if (vrPanels) {
+        vrPanels.markPanelDirty('info');
+        vrPanels.update();
+      }
     }
 
     function updateLiveSkyUiStatus(st) {
@@ -2048,6 +2092,16 @@ async function boot() {
         liveSky.prefs.showLabels = e.target.checked;
       });
     }
+    if ($('live-approach-toggle')) {
+      $('live-approach-toggle').addEventListener('change', (e) => {
+        liveSky.prefs.approachOnly = e.target.checked;
+      });
+    }
+    if ($('btn-live-pick-approach')) {
+      $('btn-live-pick-approach').addEventListener('click', () => {
+        liveSky.selectNearestApproaching();
+      });
+    }
     if ($('live-trails-toggle')) {
       $('live-trails-toggle').addEventListener('change', (e) => {
         liveSky.prefs.showTrails = e.target.checked;
@@ -2171,7 +2225,14 @@ async function boot() {
       setUnitProfile,
       handleSelectSegment,
       handleSelectNearbyAirport,
-      clearSelection,
+      clearSelection: () => {
+        clearSelection();
+        if (liveSky) liveSky.selectAircraft(null);
+        if (vrPanels) {
+          vrPanels.markDirty();
+          vrPanels.update();
+        }
+      },
       clearSelectedNearbyAirport,
       flagSelectedForInvestigation,
       listInvestigations,

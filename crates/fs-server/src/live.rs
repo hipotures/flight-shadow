@@ -705,6 +705,72 @@ impl MetricsRing {
     }
 }
 
+/// Cached flight route lookup result (`origin -> destination` + human-readable aircraft type).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveRouteInfo {
+    pub callsign: String,
+    pub origin_icao: Option<String>,
+    pub destination_icao: Option<String>,
+    pub route_codes: Option<String>,
+    pub aircraft_type_code: Option<String>,
+    pub aircraft_type_name: Option<String>,
+    pub source: String,
+}
+
+/// Map common ICAO aircraft type designators to readable model names.
+pub fn lookup_aircraft_type_name(code: Option<&str>) -> Option<String> {
+    let c = code?.trim().to_ascii_uppercase();
+    let name = match c.as_str() {
+        "B38M" => "Boeing 737 MAX 8",
+        "B39M" => "Boeing 737 MAX 9",
+        "B738" => "Boeing 737-800",
+        "B737" => "Boeing 737-700",
+        "B739" => "Boeing 737-900",
+        "B752" => "Boeing 757-200",
+        "B763" => "Boeing 767-300",
+        "B77W" => "Boeing 777-300ER",
+        "B77L" => "Boeing 777-200LR",
+        "B788" => "Boeing 787-8 Dreamliner",
+        "B789" => "Boeing 787-9 Dreamliner",
+        "B78X" => "Boeing 787-10 Dreamliner",
+        "B744" => "Boeing 747-400",
+        "B748" => "Boeing 747-8",
+        "A319" => "Airbus A319",
+        "A320" => "Airbus A320",
+        "A20N" => "Airbus A320neo",
+        "A321" => "Airbus A321",
+        "A21N" => "Airbus A321neo",
+        "A332" => "Airbus A330-200",
+        "A333" => "Airbus A330-300",
+        "A339" => "Airbus A330-900neo",
+        "A359" => "Airbus A350-900",
+        "A35K" => "Airbus A350-1000",
+        "A388" => "Airbus A380-800",
+        "BCS1" => "Airbus A220-100",
+        "BCS3" => "Airbus A220-300",
+        "E170" => "Embraer E170",
+        "E75S" | "E75L" => "Embraer E175",
+        "E190" => "Embraer E190",
+        "E195" => "Embraer E195",
+        "E295" => "Embraer E195-E2",
+        "CRJ9" => "Bombardier CRJ-900",
+        "DH8D" => "De Havilland Dash 8-Q400",
+        "AT72" | "AT76" => "ATR 72-600",
+        "C172" => "Cessna 172 Skyhawk",
+        "C56X" => "Cessna Citation Excel",
+        "PC12" => "Pilatus PC-12",
+        "GLEX" => "Bombardier Global Express",
+        "GLF6" => "Gulfstream G650",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+struct CachedRoute {
+    info: LiveRouteInfo,
+    fetched_at: Instant,
+}
+
 pub struct LiveSkyHub {
     providers: RwLock<Vec<ProviderState>>,
     active_provider_id: RwLock<String>,
@@ -712,6 +778,8 @@ pub struct LiveSkyHub {
     poll_interval_ms: AtomicU64,
     registry: RwLock<LiveAircraftRegistry>,
     metrics_ring: RwLock<MetricsRing>,
+    route_cache: RwLock<std::collections::HashMap<String, CachedRoute>>,
+    route_http: reqwest::Client,
     tx: broadcast::Sender<LiveDeltaEvent>,
     seq: AtomicU64,
     pub connected_clients: AtomicUsize,
@@ -767,6 +835,12 @@ impl LiveSkyHub {
                 LiveFreshnessConfig::default(),
             )),
             metrics_ring: RwLock::new(MetricsRing::new()),
+            route_cache: RwLock::new(std::collections::HashMap::new()),
+            route_http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(4))
+                .user_agent("FlightShadow/0.1 (LiveSky Route Lookup)")
+                .build()
+                .unwrap_or_default(),
             tx,
             seq: AtomicU64::new(0),
             connected_clients: AtomicUsize::new(0),
@@ -995,6 +1069,125 @@ impl LiveSkyHub {
             }
         }
         out
+    }
+
+    /// On-demand route lookup (`origin -> destination`) + full aircraft type name.
+    /// Cached for 30 minutes per callsign so clicking aircraft never spams upstream APIs.
+    pub async fn lookup_route(
+        &self,
+        callsign: &str,
+        aircraft_type: Option<&str>,
+        lat: f64,
+        lon: f64,
+    ) -> LiveRouteInfo {
+        let cs = callsign.trim().to_ascii_uppercase();
+        let type_name = lookup_aircraft_type_name(aircraft_type);
+        if cs.is_empty() {
+            return LiveRouteInfo {
+                callsign: cs,
+                origin_icao: None,
+                destination_icao: None,
+                route_codes: None,
+                aircraft_type_code: aircraft_type.map(|s| s.to_string()),
+                aircraft_type_name: type_name,
+                source: "none".to_string(),
+            };
+        }
+
+        // Check 30-min in-memory cache first
+        {
+            let cache = self.route_cache.read().await;
+            if let Some(entry) = cache.get(&cs)
+                && entry.fetched_at.elapsed() < Duration::from_secs(1800)
+            {
+                let mut info = entry.info.clone();
+                if info.aircraft_type_name.is_none() {
+                    info.aircraft_type_name = type_name;
+                }
+                return info;
+            }
+        }
+
+        // Built-in routes for deterministic simulated fleet
+        let sim_route = match cs.as_str() {
+            "LOT3921" => Some(("EPWA", "EPKK")),
+            "RYR4102" => Some(("EGSS", "EPKK")),
+            "DLH1364" => Some(("EDDF", "EPKK")),
+            "BAW872" => Some(("EGLL", "EPKK")),
+            "SWR1376" => Some(("LSZH", "EPKK")),
+            "KLM1995" => Some(("EHAM", "EPKK")),
+            "WZZ5014" => Some(("EPKK", "EGGW")),
+            "AFR1146" => Some(("LFPG", "EPWA")),
+            "AUA597" => Some(("LOWW", "EPKK")),
+            "THY1765" => Some(("LTFM", "EPWA")),
+            "BTI462" => Some(("EVRA", "LOWW")),
+            "LOT3902" => Some(("EPKK", "EPWA")),
+            "UAE180" => Some(("OMDB", "EGLL")),
+            _ => None,
+        };
+        if let Some((orig, dest)) = sim_route {
+            return LiveRouteInfo {
+                callsign: cs,
+                origin_icao: Some(orig.to_string()),
+                destination_icao: Some(dest.to_string()),
+                route_codes: Some(format!("{orig} -> {dest}")),
+                aircraft_type_code: aircraft_type.map(|s| s.to_string()),
+                aircraft_type_name: type_name,
+                source: "simulated".to_string(),
+            };
+        }
+
+        // Query free public ADSB.lol routeset endpoint on-demand (single aircraft click)
+        let body = serde_json::json!({
+            "planes": [{ "callsign": cs, "lat": lat, "lng": lon }]
+        });
+        let mut info = LiveRouteInfo {
+            callsign: cs.clone(),
+            origin_icao: None,
+            destination_icao: None,
+            route_codes: None,
+            aircraft_type_code: aircraft_type.map(|s| s.to_string()),
+            aircraft_type_name: type_name,
+            source: "adsblol_routeset".to_string(),
+        };
+
+        if let Ok(resp) = self
+            .route_http
+            .post("https://api.adsb.lol/api/0/routeset")
+            .json(&body)
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(arr) = resp.json::<Vec<Value>>().await
+            && let Some(first) = arr.first()
+            && let Some(codes) = first.get("airport_codes").and_then(|v| v.as_str())
+        {
+            let parts: Vec<&str> = codes
+                .split('-')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                .collect();
+            if parts.len() >= 2 {
+                info.origin_icao = Some(parts[0].to_string());
+                info.destination_icao = Some(parts[parts.len() - 1].to_string());
+                info.route_codes = Some(parts.join(" -> "));
+            }
+        }
+
+        {
+            let mut cache = self.route_cache.write().await;
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(
+                cs,
+                CachedRoute {
+                    info: info.clone(),
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+        info
     }
 
     pub async fn metrics(&self) -> LiveSkyMetrics {

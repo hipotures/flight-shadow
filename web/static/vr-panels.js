@@ -677,40 +677,59 @@ export class VrPanelRig {
           hoverWidget: hov,
         });
 
-        // Row 3: Visual toggles & marker size
-        p.button(c, 28, 360, 186, 54, ls.showLabels ? 'Labels: ON' : 'Labels: OFF', () => this.actions.toggleLiveLabels && this.actions.toggleLiveLabels(), {
+        // Row 3: Visual toggles, Approach filter, Night Dim & marker size
+        const nearAp = ls.nearestAirport?.code || 'APT';
+        p.button(c, 28, 360, 178, 54, ls.showLabels ? 'Labels: ON' : 'Labels: OFF', () => this.actions.toggleLiveLabels && this.actions.toggleLiveLabels(), {
           active: Boolean(ls.showLabels),
           fontSize: 17,
           hoverWidget: hov,
         });
-        p.button(c, 226, 360, 198, 54, ls.showTrails ? 'Live Trails: ON' : 'Live Trails: OFF', () => this.actions.toggleLiveTrails && this.actions.toggleLiveTrails(), {
+        p.button(c, 216, 360, 232, 54, ls.approachOnly ? `To ${nearAp}: ONLY` : `To ${nearAp}: ALL`, () => this.actions.toggleLiveApproachOnly && this.actions.toggleLiveApproachOnly(), {
+          active: Boolean(ls.approachOnly),
+          warn: Boolean(ls.approachOnly),
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        p.button(c, 458, 360, 198, 54, `Pick To ${nearAp}`, () => this.actions.selectNearestApproaching && this.actions.selectNearestApproaching(), {
+          accent: true,
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        p.button(c, 666, 360, 166, 54, ls.nightDim ? 'Night: ON' : 'Night: OFF', () => this.actions.toggleLiveNightDim && this.actions.toggleLiveNightDim(), {
+          active: Boolean(ls.nightDim),
+          fontSize: 16,
+          hoverWidget: hov,
+        });
+        p.button(c, 842, 360, 170, 54, ls.showTrails ? 'Trails: ON' : 'Trails: OFF', () => this.actions.toggleLiveTrails && this.actions.toggleLiveTrails(), {
           active: Boolean(ls.showTrails),
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         });
-        p.button(c, 436, 360, 226, 54, ls.historicalOverlay ? 'Hist Overlay: ON' : 'Hist Overlay: OFF', () => this.actions.toggleLiveHistOverlay && this.actions.toggleLiveHistOverlay(), {
+
+        // Row 4: Historical overlay & marker size
+        p.button(c, 28, 430, 240, 50, ls.historicalOverlay ? 'Hist Overlay: ON' : 'Hist Overlay: OFF', () => this.actions.toggleLiveHistOverlay && this.actions.toggleLiveHistOverlay(), {
           active: Boolean(ls.historicalOverlay),
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         });
-        p.button(c, 674, 360, 164, 54, 'Marker -', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(-0.2), {
+        p.button(c, 280, 430, 160, 50, 'Marker -', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(-0.2), {
           mono: true,
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         });
-        p.button(c, 850, 360, 162, 54, 'Marker +', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(0.2), {
+        p.button(c, 452, 430, 160, 50, 'Marker +', () => this.actions.stepLiveMarkerScale && this.actions.stepLiveMarkerScale(0.2), {
           mono: true,
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         });
 
         // Safety & operational disclosure
-        drawText(c, 'OBSERVATIONAL & EDUCATIONAL ONLY — Not for aviation navigation or collision avoidance.', 28, 466, {
+        drawText(c, 'OBSERVATIONAL & EDUCATIONAL ONLY — Not for aviation navigation or collision avoidance.', 28, 526, {
           size: 16,
           font: MONO,
           color: '#fde68a',
         });
-        drawText(c, 'Point controller at any aircraft reticle and pull Trigger to inspect live ADS-B telemetry.', 28, 496, {
+        drawText(c, 'Aim controller at any aircraft label or reticle and pull Trigger for route & details.', 28, 556, {
           size: 16,
           font: MONO,
           color: '#94a3b8',
@@ -1048,21 +1067,27 @@ export class VrPanelRig {
               : ac.on_ground
                 ? 'On Ground'
                 : 'Unknown (airborne)';
+          const routeTxt = ac.route?.route_codes || (ac.callsign ? 'Looking up route…' : '—');
+          const typeTxt = ac.route?.aircraft_type_name
+            ? `${ac.route.aircraft_type_name} (${ac.aircraft_type || ''})`
+            : ac.aircraft_type || '—';
           const rows = [
             `Callsign:   ${ac.callsign || '—'}  (${ac.icao_hex.toUpperCase()})`,
-            `Aircraft:   ${ac.aircraft_type || '—'}  Reg: ${ac.registration || '—'}`,
+            `Route:      ${routeTxt}${ac.is_approaching ? '  [APPROACH]' : ''}`,
+            `Aircraft:   ${typeTxt.slice(0, 34)}`,
+            `Reg:        ${ac.registration || '—'}`,
             `Altitude:   ${altTxt}`,
             `Speed/Hdg:  ${ac.ground_speed_kt != null ? formatSpeed(ac.ground_speed_kt, s.unitProfile) : '—'}  Hdg ${ac.track_deg != null ? Math.round(ac.track_deg) + '°' : '—'}`,
             `Vert Rate:  ${ac.vertical_rate_fpm != null ? formatVerticalRate(ac.vertical_rate_fpm, s.unitProfile) : '—'}`,
-            `Sky Pos:    Az ${ac.azimuth_deg?.toFixed(1) ?? '—'}°  El ${ac.elevation_deg?.toFixed(1) ?? '—'}°`,
-            `Distance:   ${formatDistance((ac.slant_range_m || 0) / 1000, s.unitProfile)}`,
+            `Sky Pos:    Az ${ac.azimuth_deg?.toFixed(1) ?? '—'}°  El ${ac.elevation_deg?.toFixed(1) ?? '—'}°  Dist ${formatDistance((ac.slant_range_m || 0) / 1000, s.unitProfile)}`,
             `Freshness:  ${ac.freshness} (obs ${ac.observation_age_s?.toFixed(1) ?? '0'}s, pred +${ac.prediction_age_s?.toFixed(1) ?? '0'}s)`,
             `Uncertainty:±${ac.estimated_ang_uncertainty_deg?.toFixed(2) ?? '—'}° (heuristic)`,
           ];
-          let sy = 414;
+          let sy = 408;
           for (const row of rows) {
-            drawText(c, row, 28, sy, { size: 19, font: MONO, color: '#f8fafc' });
-            sy += 38;
+            const isHi = row.startsWith('Route:') || row.startsWith('Aircraft:');
+            drawText(c, row, 28, sy, { size: 18, font: MONO, color: isHi ? '#fef08a' : '#f8fafc' });
+            sy += 36;
           }
           p.button(c, 28, 868, 704, 58, 'Clear Selection', () => this.actions.clearSelection(), {
             hoverWidget: hov,
