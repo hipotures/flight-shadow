@@ -14,9 +14,9 @@ FlightShadow is a visual exploration instrument, not a flight simulator, an air 
 
 ## Project status
 
-**Milestones M0, M1, M2, M3, and M3.1 (physical headset feedback refinements) implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse`), trajectory segmentation (`fs-core`), Laravel Rust / Axum / Tokio HTTP API (`fs-server` with compact `FSB1` binary tracks), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified on one complete UTC day of global ADS-B data (`2026-12-12`, 91.52M accepted observations, 13.19 bytes/row on disk). Second on-device Meta Quest 3 verification of M3.1 refinements is pending.
+**Milestones M0 through M5 implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse` with 7 complete UTC days, `680.6M` observations, `flow_cells_hourly`, `flow_daily_r4`, and `flow_monthly_r4_snapshot`), trajectory segmentation & Live Sky math (`fs-core`), Laravel Rust / Axum / Tokio HTTP + SSE API (`fs-server` with `FSB1`, `FSG1`, `FSF1`, and Live Sky SSE), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR/MR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified. Consolidated on-device Meta Quest 3 physical acceptance is tracked in [docs/quest3-acceptance-checklist.md](docs/quest3-acceptance-checklist.md).
 
-See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](docs/m2-validation.md) (M2), [docs/vr-quest3.md](docs/vr-quest3.md) (M3), [docs/m3.1-headset-feedback.md](docs/m3.1-headset-feedback.md) (M3.1), and [docs/live-sky.md](docs/live-sky.md) (planned M5 Live Sky Mixed Reality).
+See [docs/benchmarks.md](docs/benchmarks.md) (M0/M1), [docs/m2-validation.md](docs/m2-validation.md) (M2), [docs/vr-quest3.md](docs/vr-quest3.md) (M3), [docs/m3.1-headset-feedback.md](docs/m3.1-headset-feedback.md) (M3.1), [docs/m4-multiresolution-flow.md](docs/m4-multiresolution-flow.md) (M4), [docs/m4.1-clickhouse-optimizations.md](docs/m4.1-clickhouse-optimizations.md) (M4.1), and [docs/m5-live-sky.md](docs/m5-live-sky.md) (M5 Live Sky & Mixed Reality).
 
 ## Workspace layout
 

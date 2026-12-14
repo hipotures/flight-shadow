@@ -1,0 +1,593 @@
+{
+  "profile": "full",
+  "workload_family": "fixed",
+  "fixed_date": "2026-12-12",
+  "seed": 20261214,
+  "airports": [
+    "EPKK",
+    "EPKT",
+    "EGLL",
+    "KJFK",
+    "RJTT",
+    "SBGR",
+    "FAOR",
+    "YSSY"
+  ],
+  "sample_segment_ids": [
+    "06a113:1797076815040",
+    "3c65d4:1797076930220",
+    "4864ee:1797076817980"
+  ],
+  "operations": [
+    {
+      "scenario": "startup",
+      "name": "availability",
+      "endpoint": "/api/v1/availability",
+      "path": "/api/v1/availability",
+      "airport": "",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "startup",
+      "name": "airport_search_krakow",
+      "endpoint": "/api/v1/airports/search",
+      "path": "/api/v1/airports/search?q=Krakow&limit=10",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "startup",
+      "name": "airport_detail_epkk",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EPKK",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "startup",
+      "name": "nearby_airports_epkk_100km",
+      "endpoint": "/api/v1/airports/nearby",
+      "path": "/api/v1/airports/nearby?lat=50.0777&lon=19.7848&radius_km=100&mode=major",
+      "airport": "EPKK",
+      "radius_km": 100,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "startup",
+      "name": "initial_tracks_epkk_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_EPKK",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EPKK",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_EPKK_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_EPKT",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EPKT",
+      "airport": "EPKT",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_EPKT_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.4743&lon=19.08&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKT",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_EGLL",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EGLL",
+      "airport": "EGLL",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_EGLL_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_KJFK",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/KJFK",
+      "airport": "KJFK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_KJFK_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=40.6398&lon=-73.7789&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "KJFK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_RJTT",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/RJTT",
+      "airport": "RJTT",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_RJTT_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=35.5523&lon=139.7797&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "RJTT",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_SBGR",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/SBGR",
+      "airport": "SBGR",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_SBGR_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=-23.4356&lon=-46.4731&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "SBGR",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_FAOR",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/FAOR",
+      "airport": "FAOR",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_FAOR_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=-26.1392&lon=28.246&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "FAOR",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_YSSY",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/YSSY",
+      "airport": "YSSY",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_YSSY_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=-33.9461&lon=151.1772&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "YSSY",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_EPKK",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EPKK",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "warm_repeat"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_EPKK_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "warm_repeat"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_detail_EGLL",
+      "endpoint": "/api/v1/airports/{code}",
+      "path": "/api/v1/airports/EGLL",
+      "airport": "EGLL",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "warm_repeat"
+    },
+    {
+      "scenario": "airport_hopping",
+      "name": "hop_tracks_EGLL_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "warm_repeat"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_10km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=10&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 10,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_25km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=25&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 25,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_100km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=100&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 100,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_250km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=250&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 250,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "radius_expansion",
+      "name": "epkk_500km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=500&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 500,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "time_window_expansion",
+      "name": "egll_50km_15m",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T12:15:00Z&max_points=500000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "15m",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "time_window_expansion",
+      "name": "egll_50km_1h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "time_window_expansion",
+      "name": "egll_50km_6h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T18:00:00Z&max_points=500000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "6h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "time_window_expansion",
+      "name": "egll_50km_24h",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=51.4706&lon=-0.461941&radius_km=50&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&max_points=1000000",
+      "airport": "EGLL",
+      "radius_km": 50,
+      "window_label": "24h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "aircraft_inspection",
+      "name": "segment_detail_1",
+      "endpoint": "/api/v1/segments/{segment_id}",
+      "path": "/api/v1/segments/06a113%3A1797076815040",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "aircraft_inspection",
+      "name": "segment_detail_2",
+      "endpoint": "/api/v1/segments/{segment_id}",
+      "path": "/api/v1/segments/3c65d4%3A1797076930220",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "aircraft_inspection",
+      "name": "segment_detail_3",
+      "endpoint": "/api/v1/segments/{segment_id}",
+      "path": "/api/v1/segments/4864ee%3A1797076817980",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "geographic_context",
+      "name": "geo_status",
+      "endpoint": "/api/v1/geo/status",
+      "path": "/api/v1/geo/status",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "geographic_context",
+      "name": "geo_tile_reg_epkk",
+      "endpoint": "/api/v1/geo/tile/{lod}/{tx}/{ty}",
+      "path": "/api/v1/geo/tile/0/99/70",
+      "airport": "EPKK",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "geographic_context",
+      "name": "geo_tile_loc_egll",
+      "endpoint": "/api/v1/geo/tile/{lod}/{tx}/{ty}",
+      "path": "/api/v1/geo/tile/1/359/282",
+      "airport": "EGLL",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "geographic_context",
+      "name": "geo_tile_apt_egll",
+      "endpoint": "/api/v1/geo/tile/{lod}/{tx}/{ty}",
+      "path": "/api/v1/geo/tile/2/1795/1414",
+      "airport": "EGLL",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "first"
+    },
+    {
+      "scenario": "geographic_context",
+      "name": "geo_tile_apt_egll_repeat",
+      "endpoint": "/api/v1/geo/tile/{lod}/{tx}/{ty}",
+      "path": "/api/v1/geo/tile/2/1795/1414",
+      "airport": "EGLL",
+      "radius_km": 0,
+      "window_label": "",
+      "cache_phase": "warm_repeat"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_epkk_100km_24h_r6_uncached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=6&cache=0",
+      "airport": "EPKK",
+      "radius_km": 100,
+      "window_label": "24h",
+      "cache_phase": "uncached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_epkk_100km_24h_r6_cached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=50.0777&lon=19.7848&radius_km=100&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=6&cache=1",
+      "airport": "EPKK",
+      "radius_km": 100,
+      "window_label": "24h",
+      "cache_phase": "cached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_egll_250km_24h_r5_uncached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=5&cache=0",
+      "airport": "EGLL",
+      "radius_km": 250,
+      "window_label": "24h",
+      "cache_phase": "uncached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_egll_250km_24h_r5_cached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=51.4706&lon=-0.461941&radius_km=250&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=5&cache=1",
+      "airport": "EGLL",
+      "radius_km": 250,
+      "window_label": "24h",
+      "cache_phase": "cached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_kjfk_500km_24h_r4_uncached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=4&cache=0",
+      "airport": "KJFK",
+      "radius_km": 500,
+      "window_label": "24h",
+      "cache_phase": "uncached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_kjfk_500km_24h_r4_cached",
+      "endpoint": "/api/v1/flow.bin",
+      "path": "/api/v1/flow.bin?lat=40.6398&lon=-73.7789&radius_km=500&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=4&cache=1",
+      "airport": "KJFK",
+      "radius_km": 500,
+      "window_label": "24h",
+      "cache_phase": "cached"
+    },
+    {
+      "scenario": "m4_flow_analysis",
+      "name": "flow_epkk_50km_24h_r7_json",
+      "endpoint": "/api/v1/flow",
+      "path": "/api/v1/flow?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T00:00:00Z&end=2026-12-13T00:00:00Z&h3_res=7&cache=0",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "24h",
+      "cache_phase": "uncached"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-07",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-07T12:00:00Z&end=2026-12-07T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-08",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-08T12:00:00Z&end=2026-12-08T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-09",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-09T12:00:00Z&end=2026-12-09T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-10",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-10T12:00:00Z&end=2026-12-10T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-11",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-11T12:00:00Z&end=2026-12-11T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-12",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-12T12:00:00Z&end=2026-12-12T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    },
+    {
+      "scenario": "historical_navigation",
+      "name": "epkk_50km_1h_2026-12-13",
+      "endpoint": "/api/v1/tracks/regional.bin",
+      "path": "/api/v1/tracks/regional.bin?lat=50.0777&lon=19.7848&radius_km=50&start=2026-12-13T12:00:00Z&end=2026-12-13T13:00:00Z&max_points=500000",
+      "airport": "EPKK",
+      "radius_km": 50,
+      "window_label": "1h",
+      "cache_phase": "measured"
+    }
+  ]
+}

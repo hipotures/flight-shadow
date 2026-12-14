@@ -116,6 +116,9 @@ Preserved strictly as a historical observational snapshot (not directly comparab
   - **Scaling 7d (`reports/benchmarks/20261214T214755Z-0d64e3a`):** `124` requests (`0` errors), `130/130` CH queries correlated. Uncached flow `p50 = 93.66 ms` vs cached `p50 = 22.36 ms`; `X-Flow-Aggregation-Level` recorded per request (`flow_daily_r4`, `flow_cells_hourly`, `track_points`).
   - **Concurrent Rebuild (`reports/benchmarks/20261214T214812Z-0d64e3a`):** `4` concurrent clients + 2-thread `flow_daily_r4` rebuild, `0` errors, HTTP `p50 = 29.13 ms`, `p95 = 327.89 ms`.
   - **Concurrent Import (`reports/benchmarks/20261214T214816Z-0d64e3a`):** `4` concurrent clients + 500k-row batch inserts, `0` errors, HTTP `p50 = 35.58 ms`, `p95 = 359.99 ms`.
+- **M5 Live Sky & Coexistence Reports (Dec 14, 2026 — Clean Build `3a3bd2a`):**
+  - **Live Sky (`reports/benchmarks/20261214T220548Z-3a3bd2a`, `live-sky`, `concurrency=4`):** `20` requests (`0` errors), HTTP `p50 = 1.31 ms`, `p95 = 111.96 ms`, `130.5 req/s`, `8/8` ClickHouse coexistence queries correlated.
+  - **Historical Regression Check (`reports/benchmarks/20261214T220554Z-3a3bd2a` vs `0d64e3a`):** **PASS (`0` regressions)**, HTTP `p50 = 12.30 ms`, `120/120` ClickHouse queries correlated (`0` missing).
 - **Identity & Provenance:** Every schema `1.1` bundle records `server_build_commit`, `benchmark_client_commit`, `workload_identity`, `dataset_identity`, `aggregate_storage`, `write_amplification_24h`, `by_aggregation_level`, and `by_cache_mode`.
 
 Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_benchmark.py -v` (`7/7` passing).

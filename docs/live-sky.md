@@ -1,6 +1,6 @@
 # M5 Design — Live Sky & Georeferenced Mixed Reality
 
-**Status:** Planned future milestone (not implemented). Designed to extend FlightShadow's M0–M3 architecture without breaking historical visualization or coupling the backend to a single headset.
+**Status:** Implemented in M5 (`3a3bd2a`); physical Meta Quest 3 passthrough (`immersive-ar`) acceptance pending. See [m5-live-sky.md](m5-live-sky.md) for the implemented architecture, API contracts, tests, benchmarks, and screenshots.
 
 ## 1. Concept & User Experience
 

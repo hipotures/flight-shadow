@@ -570,6 +570,28 @@ export class LiveSkyLayer {
     this._emitStatus();
   }
 
+  async fetchInitialSnapshot() {
+    if (!this.activeProfile) return;
+    const obsLat = this.activeProfile.lat_deg;
+    const obsLon = this.activeProfile.lon_deg;
+    const obsAlt = (this.activeProfile.elevation_m || 0) + (this.activeProfile.height_above_ground_m || 1.7);
+    const r = this.prefs.radiusKm || 100;
+    try {
+      const resp = await fetch(
+        `/api/v1/live/snapshot?lat=${obsLat.toFixed(6)}&lon=${obsLon.toFixed(6)}&alt_m=${obsAlt.toFixed(1)}&radius_km=${r}`,
+      );
+      if (!resp.ok) return;
+      const msg = await resp.json();
+      this.providerId = msg.provider_id || this.providerId;
+      this.lastEventMs = Date.now();
+      this._applySnapshot(msg.aircraft || []);
+      if (msg.aircraft && msg.aircraft.length > 0 && !this.selectedIcao) {
+        this.selectAircraft(msg.aircraft[0].icao_hex);
+      }
+      this._emitStatus();
+    } catch {}
+  }
+
   connectStream() {
     this.disconnectStream();
     if (!this.activeProfile) return;

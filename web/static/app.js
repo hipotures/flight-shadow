@@ -2120,8 +2120,6 @@ async function boot() {
       console.error('Availability error:', err);
     }
 
-    await selectAirport('EPKK', true);
-
     // Optional URL query parameters for reproducible Live Sky / Passthrough testing
     const qParams = new URLSearchParams(window.location.search);
     if (qParams.get('mode') === 'live') {
@@ -2134,7 +2132,12 @@ async function boot() {
         state.vrPreview = true;
         vrPanels.setVisible(true);
       }
+      await liveSky.fetchInitialSnapshot();
+      liveSky.tick(camEl.object3D.position);
+      return;
     }
+
+    await selectAirport('EPKK', true);
   };
 
   if (sceneEl.hasLoaded) {

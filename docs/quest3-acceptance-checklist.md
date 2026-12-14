@@ -52,3 +52,14 @@ Per the Continuous Implementation Strategy, automated tests and simulated WebXR 
 - [ ] **Four visualization modes in VR**: Open `VR SETTINGS & COMFORT` → test all 5 buttons under `FLOW VISUALIZATION (M4)` (`Trajectories`, `Agg. Streams`, `Corridors`, `3D Vectors`, `Auto Flow`). Confirm smooth non-blocking Web Worker loading with zero head-tracking hitches.
 - [ ] **Opposing flow separation & 3D depth**: In `Agg. Streams`, `Corridors`, and `3D Vectors` at EGLL or KJFK (`250 km`, `7 days`), confirm opposing cyan and amber flows remain visually distinct, respect curved Earth geometry and `VERT LIFT`, and maintain comfortable 72+ Hz stereoscopic frame pacing.
 - [ ] **Auto Multiresolution & individual inspection**: In `Auto Flow`, confirm smooth transition between `Corridors` (wide/multi-day) and `Trajectories` (close-up `50 km 1h`), and verify selecting an individual trajectory and flagging it for investigation still works cleanly.
+
+## 9. M5 — Live Sky & Georeferenced Mixed Reality (`immersive-ar`)
+
+> **Safety reminder:** Perform stationary in a shaded/overcast area, balcony, or indoors through a large window. Never expose Quest 3 lenses to direct sunlight or walk while using Live Sky.
+
+- [ ] **WebXR `immersive-ar` passthrough entry & transparent background**: Switch to `Live Sky (MR)` and tap `Enter Live MR (AR)` on Meta Quest 3. Confirm color passthrough replaces the dark background, opaque ground/sky planes are hidden, and horizon compass ticks + markers remain legible against daylight clouds.
+- [ ] **Observer Profile selection & creation**: Switch between saved profiles (`EPKK`, `EGLL`, `KJFK`), test creating a profile from the current airport or companion-phone GPS, and confirm persistence across reload.
+- [ ] **True-North Landmark Sightline Calibration**: Open `VR SETTINGS & COMFORT` → tap `Calibrate True North`, aim the right Touch Plus controller at a known physical landmark (or distant runway threshold), and pull Trigger. Confirm the horizon compass snaps to True North, then test `Yaw -0.5°` / `Yaw +0.5°` fine trim.
+- [ ] **XR Recentering resilience**: Trigger Quest 3 system recenter (hold Meta/Oculus button). Confirm the calibration status flags `Recalibrate!` instead of silently drifting.
+- [ ] **Live aircraft selection, freshness & datum disclosure**: Aim a Touch Plus controller at a live aircraft reticle and pull Trigger. Confirm haptic feedback, distinct visual cues for `LIVE` vs `PREDICTED` (uncertainty ring + leader) vs `STALE` vs `BARO EST` / `ALT UNK`, and full telemetry readout.
+- [ ] **Historical Overlay in Mixed Reality**: Toggle `Hist. Overlay` ON with reduced opacity. Confirm historical M2–M4 trails/flows align cleanly without obscuring live aircraft markers or being confused with live positions.

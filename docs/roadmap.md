@@ -119,16 +119,16 @@ See [m4.1-clickhouse-optimizations.md](m4.1-clickhouse-optimizations.md), [click
 - [x] Implemented monthly approved-source snapshot architecture (`flow_monthly_r4_snapshot`, `flow_monthly_manifests`, `fs-ingest publish-monthly-flow --month YYYY-MM`).
 - [x] Extended `scripts/benchmark.py` (schema `1.1`) with `scaling-7d`/`14d`/`30d`, `concurrent-rebuild`, `concurrent-import`, first-execution vs cached separation, aggregation-level tracking, storage/write-amplification snapshots, and full provenance identities.
 
-## M5 — Live Sky & Georeferenced Mixed Reality (Planned)
+## M5 — Live Sky & Georeferenced Mixed Reality (Implemented; Physical Quest 3 MR Acceptance Pending)
 
-See [live-sky.md](live-sky.md) for the full design specification.
+See [live-sky.md](live-sky.md) (specification) and [m5-live-sky.md](m5-live-sky.md) (implementation, benchmarks, screenshots).
 
-- [ ] Implement a pluggable live ADS-B provider abstraction in Rust (`readsb`/`tar1090` local feed or approved public API).
-- [ ] Add observer location profiles (WGS84 coordinates, elevation, and optional reference landmarks).
-- [ ] Implement true-north sightline calibration and fine yaw trim in WebXR `immersive-ar` passthrough mode on Meta Quest 3.
-- [ ] Project live aircraft onto the real sky via `WGS84 -> ECEF -> ENU` with latency-aware kinematic prediction, angular uncertainty rings, and stale-data handling.
-- [ ] Support selecting live aircraft markers with Touch Plus controllers to inspect real-time ADS-B metadata, and optionally overlaying historical trajectories on the real sky.
-- [ ] Maintain explicit visual and textual differentiation between measured, predicted, and historical positions.
+- [x] Implemented pluggable live ADS-B provider abstraction in Rust (`simulated`, `replay`, local `readsb`/`tar1090`, and public `adsblol` with deduplicated shared polling, retry backoff, and rate-limit protection).
+- [x] Added persistent Observer Location Profiles (`GET/POST/DELETE/import/export /api/v1/observer-profiles`) with manual, airport-based, and browser/phone geolocation creation.
+- [x] Implemented True-North landmark sightline calibration (`POST /api/v1/live/calibrate`), fine yaw/pitch trim, and `XRReferenceSpace.onreset` drift flagging without modifying tracked headset pose.
+- [x] Projected live aircraft onto a fixed-radius sky dome via `WGS84 -> ECEF -> ENU` with bounded short-horizon kinematic prediction (`LIVE` / `PREDICTED` / `STALE` / `EXPIRED`), heuristic angular uncertainty rings, and strict geometric vs. barometric vs. unknown altitude datum disclosure.
+- [x] Added WebXR `immersive-ar` runtime capability detection, transparent passthrough rendering, simulated daylight passthrough preview, GPU-batched live markers, controller/desktop selection, telemetry inspection, and optional historical M2–M4 overlay.
+- [x] Added deterministic `live-sky` benchmark profile (`130.5 req/s`, `0` errors) and verified zero regression on historical ClickHouse queries.
 
 ## First benchmark protocol
 
