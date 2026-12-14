@@ -12,6 +12,19 @@ FlightShadow reveals the otherwise invisible geometry of air traffic. Explore re
 
 FlightShadow is a visual exploration instrument, not a flight simulator, an air traffic control system, or a navigation aid.
 
+## Screenshots
+
+![London Heathrow (EGLL) Airport Fountain — Luminous Ribbons, Taxiways, and Auto LOD Geographic Context](docs/screenshots/showcase-egll-fountain.jpg)
+*London Heathrow (EGLL) — Airport Fountain with luminous departure/arrival ribbons, runway & taxiway geometry, and adaptive geographic context.*
+
+| London TMA 24h Fountain Flow (100 km) | London TMA 24h Altitude Spectrum (100 km) |
+| --- | --- |
+| ![London TMA 24h Fountain Flow](docs/screenshots/showcase-egll-24h-fountain.jpg) | ![London TMA 24h Altitude Spectrum](docs/screenshots/showcase-egll-24h-altitude.jpg) |
+
+| Aggregated Traffic Corridors (H3 r6) | 3D Vector Flow Field (H3 r6) |
+| --- | --- |
+| ![Aggregated Traffic Corridors](docs/screenshots/showcase-egll-corridors.jpg) | ![3D Vector Flow Field](docs/screenshots/showcase-egll-flow-field.jpg) |
+
 ## Project status
 
 **Milestones M0 through M5 implemented.** The Rust (edition 2024) backend, streaming ADS-B and OurAirports importers (`fs-ingest`), tuned ClickHouse physical schema (`fs-clickhouse` with 7 complete UTC days, `680.6M` observations, `flow_cells_hourly`, `flow_daily_r4`, and `flow_monthly_r4_snapshot`), trajectory segmentation & Live Sky math (`fs-core`), Laravel Rust / Axum / Tokio HTTP + SSE API (`fs-server` with `FSB1`, `FSG1`, `FSF1`, and Live Sky SSE), and A-Frame / Three.js / WebXR desktop + Meta Quest 3 VR/MR client (`web/`, styled with The Mechanics `v0.1.12`) are implemented and verified. Consolidated on-device Meta Quest 3 physical acceptance is tracked in [docs/quest3-acceptance-checklist.md](docs/quest3-acceptance-checklist.md).
