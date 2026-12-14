@@ -75,6 +75,70 @@ export async function fetchSegmentDetail(segmentId, signal) {
 }
 
 /**
+ * Fetch raw FSB1 binary ArrayBuffer for zero-copy transfer to track-worker.js.
+ */
+export async function fetchRegionalTracksRaw(params, signal) {
+  const qs = new URLSearchParams({
+    lat: String(params.lat),
+    lon: String(params.lon),
+    radius_km: String(params.radiusKm),
+    start: String(params.startMs),
+    end: String(params.endMs),
+    max_points: String(params.maxPoints ?? 500000),
+    max_gap_sec: String(params.maxGapSec ?? 900),
+  });
+  if (params.minAltFt != null && params.minAltFt !== '') {
+    qs.set('min_alt_ft', String(params.minAltFt));
+  }
+  if (params.maxAltFt != null && params.maxAltFt !== '') {
+    qs.set('max_alt_ft', String(params.maxAltFt));
+  }
+
+  const t0 = performance.now();
+  const res = await fetch(`/api/v1/tracks/regional.bin?${qs}`, { signal });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Regional tracks failed: HTTP ${res.status} ${errText}`);
+  }
+  const arrayBuf = await res.arrayBuffer();
+  const fetchMs = performance.now() - t0;
+  const timing = parseServerTiming(res, fetchMs);
+  return {
+    arrayBuf,
+    payloadBytes: arrayBuf.byteLength,
+    fetchMs,
+    timing,
+  };
+}
+
+export async function createInvestigation(payload) {
+  const t0 = performance.now();
+  const res = await fetch('/api/v1/investigations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Save investigation failed: HTTP ${res.status} ${errText}`);
+  }
+  const data = await res.json();
+  return {
+    investigation: data.investigation,
+    latencyMs: performance.now() - t0,
+    timing: parseServerTiming(res, performance.now() - t0),
+  };
+}
+
+export async function listInvestigations(status = null, limit = 50) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (status) qs.set('status', status);
+  const res = await fetch(`/api/v1/investigations?${qs}`);
+  if (!res.ok) throw new Error(`List investigations failed: HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
  * Fetch regional tracks using the compact FSB1 binary format (24 bytes/point).
  * Returns decoded typed arrays + segment metadata + network/parse telemetry.
  */

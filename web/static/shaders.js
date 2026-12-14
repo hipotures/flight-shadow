@@ -410,23 +410,31 @@ export const TUBE_FRAGMENT_SHADER = /* glsl */ `
       fade = 0.85;
     }
 
-    // 3D cylindrical volume shading: glowing inner core + subtle rim highlight
-    float ndv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
-    float volume = pow(ndv, 0.75) * 0.85 + pow(1.0 - ndv, 2.2) * 0.35;
+    // M3.4 Volumetric 3D cylindrical shading: directional key light + specular ridge + Fresnel rim
+    vec3 N = normalize(vViewNormal);
+    vec3 V = normalize(vViewDir);
+    float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    vec3 L = normalize(vec3(0.32, 0.78, 0.54));
+    vec3 H = normalize(L + V);
+    float diff = 0.42 + 0.58 * max(dot(N, L), 0.0);
+    float spec = pow(max(dot(N, H), 0.0), 20.0) * 0.65;
+    float rim = pow(1.0 - ndv, 2.3) * 0.48;
+    float core = pow(ndv, 1.15) * 0.62;
+    float volume = clamp(core * diff + rim + spec * 0.5, 0.08, 1.35);
 
-    vec3 color = evalPalette(uColorMode, vAltFt, vVrate, vGround, freshness);
-    color = mix(color, vec3(1.0, 0.98, 0.94), pow(ndv, 3.0) * 0.38);
+    vec3 baseCol = evalPalette(uColorMode, vAltFt, vVrate, vGround, freshness);
+    vec3 shadedCol = baseCol * (0.58 + 0.55 * diff) + vec3(0.95, 0.98, 1.0) * (spec + rim * 0.25);
 
-    float alpha = uBaseOpacity * 0.52 * fade * volume;
+    float alpha = uBaseOpacity * 0.62 * fade * volume;
     if (vSelected > 0.5) {
-      color = mix(color, vec3(1.0, 0.96, 0.82), 0.45);
-      alpha = max(alpha * 2.5, 0.78 * volume * fade);
+      shadedCol = mix(shadedCol, vec3(1.0, 0.96, 0.84), 0.42);
+      alpha = max(alpha * 2.4, 0.84 * volume * fade);
     } else if (vDimmed > 0.5) {
       alpha *= 0.18;
     }
 
     if (alpha < 0.003) discard;
-    gl_FragColor = vec4(color, min(alpha, 0.92));
+    gl_FragColor = vec4(shadedCol, min(alpha, 0.95));
   }
 `;
 

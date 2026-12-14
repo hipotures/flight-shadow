@@ -1,14 +1,17 @@
 // FlightShadow desktop & WebXR visualization application controller.
 
 import {
+  createInvestigation,
   fetchAirportDetail,
   fetchAvailability,
   fetchNearbyAirports,
   fetchRegionalTracksBin,
+  fetchRegionalTracksRaw,
   fetchSegmentDetail,
+  listInvestigations,
   searchAirports,
 } from './api.js';
-import { haversineKm } from './geo.js';
+import { FEET_TO_METERS, haversineKm } from './geo.js';
 import { FlightShadowScene } from './scene.js';
 import {
   UNIT_PROFILES,
@@ -63,7 +66,9 @@ const state = {
   selectedSegment: null,
   selectedSegmentContext: null,
   selectedInspectorText: '',
+  investigationStatus: { state: 'idle', id: null, error: null },
   vrPreview: false,
+  latestLoadId: 0,
   abortTracks: null,
   abortNearby: null,
   abortSearch: null,
@@ -73,6 +78,42 @@ const state = {
 let scene = null;
 let vrPanels = null;
 let vrControls = null;
+let trackWorker = null;
+const workerPending = new Map();
+
+function getTrackWorker() {
+  if (trackWorker || typeof Worker === 'undefined') return trackWorker;
+  try {
+    trackWorker = new Worker('/static/track-worker.js?v=3.4', { type: 'module' });
+    trackWorker.onmessage = (ev) => {
+      const msg = ev.data;
+      const entry = workerPending.get(msg.reqId);
+      if (!entry) return;
+      workerPending.delete(msg.reqId);
+      if (msg.ok) entry.resolve(msg);
+      else entry.reject(new Error(msg.error || 'Worker decode failed'));
+    };
+    trackWorker.onerror = (err) => {
+      for (const [, entry] of workerPending) {
+        entry.reject(new Error(err.message || 'Track worker error'));
+      }
+      workerPending.clear();
+      trackWorker = null;
+    };
+  } catch (_) {
+    trackWorker = null;
+  }
+  return trackWorker;
+}
+
+function runTrackWorker(payload, transferables) {
+  const w = getTrackWorker();
+  if (!w) return Promise.reject(new Error('Web Worker unavailable'));
+  return new Promise((resolve, reject) => {
+    workerPending.set(payload.reqId, { resolve, reject });
+    w.postMessage(payload, transferables);
+  });
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -309,7 +350,11 @@ async function selectAirport(code, autoLoad = true) {
     renderAirportSubtitleAndCoords();
 
     scene.setAirportReference(state.airport, state.runways, state.radiusKm);
-    scene.setCameraPreset('fountain', state.radiusKm);
+    if (vrControls && vrControls.inVr) {
+      vrControls.resetFramingForAirport(state.radiusKm);
+    } else {
+      scene.setCameraPreset('fountain', state.radiusKm);
+    }
     clearSelection();
     clearSelectedNearbyAirport();
 
@@ -396,16 +441,19 @@ async function loadRegionalTracks() {
   if (!state.airport) return;
   if (state.abortTracks) state.abortTracks.abort();
   state.abortTracks = new AbortController();
+  const loadId = ++state.latestLoadId;
+  const targetAirport = state.airport;
 
   const { startMs, endMs } = getWindowBoundsMs();
   const maxPoints = state.windowWidthSec >= 43200 ? 1000000 : 500000;
-  setLoading(true, `Fetching ${state.airport.icao_code || state.airport.ident} (${formatRadius(state.radiusKm, state.unitProfile)})…`);
+  const apCode = targetAirport.icao_code || targetAirport.ident;
+  setLoading(true, `Fetching ${apCode} (${formatRadius(state.radiusKm, state.unitProfile)})…`);
 
   try {
-    const ds = await fetchRegionalTracksBin(
+    const raw = await fetchRegionalTracksRaw(
       {
-        lat: state.airport.latitude_deg,
-        lon: state.airport.longitude_deg,
+        lat: targetAirport.latitude_deg,
+        lon: targetAirport.longitude_deg,
         radiusKm: state.radiusKm,
         startMs,
         endMs,
@@ -416,13 +464,78 @@ async function loadRegionalTracks() {
       state.abortTracks.signal
     );
 
+    // Discard stale responses if a newer airport/window request superseded this one
+    if (loadId !== state.latestLoadId) return;
+
+    setLoading(true, `Preparing ${apCode} geometry…`);
+    const effectiveStyle = scene._resolveEffectiveTrailStyle();
+    let prepared = null;
+    try {
+      prepared = await runTrackWorker(
+        {
+          reqId: loadId,
+          arrayBuf: raw.arrayBuf,
+          originLat: targetAirport.latitude_deg,
+          originLon: targetAirport.longitude_deg,
+          originAltM: (targetAirport.elevation_ft ?? 0) * FEET_TO_METERS,
+          style: effectiveStyle,
+          stride: scene.vertexStride,
+          verticalScale: scene.verticalScale,
+          tubeSides: scene.getTubeSides(),
+        },
+        [raw.arrayBuf]
+      );
+    } catch (_workerErr) {
+      // Fallback to synchronous path if Web Worker is unavailable
+      const ds = await fetchRegionalTracksBin(
+        {
+          lat: targetAirport.latitude_deg,
+          lon: targetAirport.longitude_deg,
+          radiusKm: state.radiusKm,
+          startMs,
+          endMs,
+          minAltFt: state.minAltFt,
+          maxAltFt: state.maxAltFt,
+          maxPoints,
+        },
+        state.abortTracks.signal
+      );
+      if (loadId !== state.latestLoadId) return;
+      state.dataset = ds;
+      state.lastApiStats = {
+        fetchMs: ds.fetchMs,
+        parseMs: ds.parseMs,
+        payloadBytes: ds.payloadBytes,
+        limitHit: ds.limitHit,
+        timing: ds.timing || null,
+      };
+      const spanSec = Math.max(1, (endMs - startMs) / 1000);
+      state.playheadSec = spanSec;
+      state.lastGpuStats = scene.setRegionalDataset(ds);
+      scene.setTemporalParams({
+        playheadSec: state.playheadSec,
+        exposureSec: state.exposureSec,
+        gamma: state.gamma,
+        staticMode: state.staticMode,
+        intensity: state.intensity,
+        colorMode: state.colorMode,
+      });
+      updateClockAndScrubber();
+      updateStatsPanel();
+      if (vrPanels) vrPanels.markDirty();
+      return;
+    }
+
+    if (loadId !== state.latestLoadId) return;
+
+    const ds = prepared.ds;
     state.dataset = ds;
     state.lastApiStats = {
-      fetchMs: ds.fetchMs,
-      parseMs: ds.parseMs,
-      payloadBytes: ds.payloadBytes,
+      fetchMs: raw.fetchMs,
+      parseMs: prepared.timings.decodeMs,
+      payloadBytes: raw.payloadBytes,
       limitHit: ds.limitHit,
-      timing: ds.timing || null,
+      timing: raw.timing || null,
     };
     const limitBanner = $('limit-banner');
     if (limitBanner) {
@@ -434,7 +547,7 @@ async function loadRegionalTracks() {
 
     const spanSec = Math.max(1, (endMs - startMs) / 1000);
     state.playheadSec = spanSec;
-    state.lastGpuStats = scene.setRegionalDataset(ds);
+    state.lastGpuStats = scene.setPreparedRegionalDataset(prepared);
     scene.setTemporalParams({
       playheadSec: state.playheadSec,
       exposureSec: state.exposureSec,
@@ -452,7 +565,7 @@ async function loadRegionalTracks() {
       $('stat-net').textContent = `Error: ${err.message}`;
     }
   } finally {
-    setLoading(false);
+    if (loadId === state.latestLoadId) setLoading(false);
   }
 }
 
@@ -464,6 +577,8 @@ async function handleSelectSegment(segIdx, segMeta) {
   }
   if (state.abortSegment) state.abortSegment.abort();
   state.abortSegment = new AbortController();
+  state.investigationStatus = { state: 'idle', id: null, error: null };
+  updateInvestigationUi();
 
   scene.setSelectedSegmentIndex(segIdx);
   // Immediate visual confirmation right at the selected trajectory before network detail returns
@@ -518,10 +633,108 @@ async function handleSelectSegment(segIdx, segMeta) {
   }
 }
 
+function updateInvestigationUi() {
+  const btn = $('btn-flag-investigation');
+  const msg = $('inv-status-msg');
+  const st = state.investigationStatus;
+  if (btn) {
+    btn.disabled = st.state === 'saving';
+    btn.textContent =
+      st.state === 'saving'
+        ? 'Saving…'
+        : st.state === 'saved'
+          ? 'Saved for Investigation'
+          : 'Flag for Investigation';
+  }
+  if (msg) {
+    if (st.state === 'saved') {
+      msg.hidden = false;
+      msg.textContent = `✓ Saved for Investigation (${st.id})`;
+    } else if (st.state === 'error') {
+      msg.hidden = false;
+      msg.textContent = `⚠ ${st.error}`;
+    } else {
+      msg.hidden = true;
+    }
+  }
+  if (vrPanels) vrPanels.markPanelDirty('info');
+}
+
+async function flagSelectedForInvestigation(categoryOverride = null, note = '') {
+  const ctx = state.selectedSegmentContext;
+  if (!ctx || !ctx.data || !ctx.data.segment) return null;
+  state.investigationStatus = { state: 'saving', id: null, error: null };
+  updateInvestigationUi();
+
+  const seg = ctx.data.segment;
+  const ac = ctx.data.aircraft || {};
+  const { startMs, endMs } = getWindowBoundsMs();
+  const playheadMs = Math.round(startMs + state.playheadSec * 1000);
+  const catSel = $('inv-category-select');
+  const category = categoryOverride || (catSel ? catSel.value : 'other') || 'other';
+
+  // Find nearest recorded observation to playhead for stable point reference
+  let nearestPt = null;
+  let bestDt = Infinity;
+  const sourceIdsSet = new Set();
+  for (const pt of seg.points || []) {
+    if (pt.source_id != null) sourceIdsSet.add(pt.source_id);
+    if (pt.observed_at_ms != null) {
+      const dt = Math.abs(pt.observed_at_ms - playheadMs);
+      if (dt < bestDt) {
+        bestDt = dt;
+        nearestPt = pt;
+      }
+    }
+  }
+
+  const m = scene ? scene.getRenderMetrics() : {};
+  const payload = {
+    category,
+    note,
+    aircraft_id: seg.aircraft_id,
+    registration: ac.registration || null,
+    callsign: seg.callsigns && seg.callsigns.length > 0 ? seg.callsigns[0] : null,
+    aircraft_type: ac.aircraft_type || null,
+    segment_id: ctx.segMeta.id,
+    segment_start_ms: seg.start_ms,
+    segment_end_ms: seg.end_ms,
+    source_ids: Array.from(sourceIdsSet).slice(0, 32),
+    dataset_day_utc: state.dayUtc,
+    playhead_ms: playheadMs,
+    selected_ts_ms: nearestPt ? nearestPt.observed_at_ms : null,
+    selected_lat_deg: nearestPt ? nearestPt.latitude_e6 * 1e-6 : null,
+    selected_lon_deg: nearestPt ? nearestPt.longitude_e6 * 1e-6 : null,
+    anchor_icao: state.airport ? state.airport.icao_code || state.airport.ident : '',
+    radius_km: state.radiusKm,
+    window_start_ms: startMs,
+    window_end_ms: endMs,
+    exposure_sec: state.exposureSec,
+    requested_style: m.trailStyle || state.trailStyle,
+    effective_style: m.effectiveTrailStyle || state.trailStyle,
+    quality_preset: m.qualityPreset || 'auto',
+    vertical_scale: scene ? scene.verticalScale : 2.5,
+    app_commit: 'm3.4',
+  };
+
+  try {
+    const res = await createInvestigation(payload);
+    state.investigationStatus = { state: 'saved', id: res.investigation.investigation_id, error: null };
+    updateInvestigationUi();
+    return res;
+  } catch (err) {
+    state.investigationStatus = { state: 'error', id: null, error: err.message };
+    updateInvestigationUi();
+    return null;
+  }
+}
+
 function clearSelection() {
   state.selectedSegment = null;
   state.selectedSegmentContext = null;
   state.selectedInspectorText = '';
+  state.investigationStatus = { state: 'idle', id: null, error: null };
+  updateInvestigationUi();
   if (scene) {
     scene.setSelectedSegmentIndex(-1);
     scene.clearSelectedRoute();
@@ -805,6 +1018,9 @@ function bindUiEvents() {
   $('btn-zoom-route').addEventListener('click', () => {
     scene.setCameraPreset('route', state.radiusKm);
   });
+  if ($('btn-flag-investigation')) {
+    $('btn-flag-investigation').addEventListener('click', () => flagSelectedForInvestigation());
+  }
 
   window.addEventListener('keydown', (e) => {
     if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -982,6 +1198,14 @@ async function boot() {
         const el = $(`labels-${cat}-toggle`);
         if (el) el.checked = scene.labelSettings[cat];
       },
+      stepLabelScale: (delta) => scene.stepLabelScale(delta),
+      getDiagnosticMode: () => scene.diagnosticMode,
+      toggleDiagnosticMode: () => {
+        scene.setDiagnosticMode(!scene.diagnosticMode);
+        if (vrPanels) vrPanels.markPanelDirty('settings');
+      },
+      getInvestigationStatus: () => state.investigationStatus,
+      flagSelectedForInvestigation: () => flagSelectedForInvestigation(),
       getWorldScale: () => worldEl.object3D.scale.x,
       getVerticalScale: () => scene.verticalScale,
       stepWorldScale: (mult) => {
@@ -1089,13 +1313,18 @@ async function boot() {
           updateClockAndScrubber();
         }
 
+        // M3.4: Reduce telemetry redraw cadence to 500ms and ONLY redraw `info`
+        // (plus `ctrl` if actively playing) to avoid 4x/sec 13MB CanvasTexture stalls on Quest 3!
         statsAccum += dtMs;
-        if (statsAccum >= 250) {
+        if (statsAccum >= 500) {
           statsAccum = 0;
           scene.evaluateAdaptiveQuality();
           updateStatsPanel();
           if (vrPanels && vrPanels.root.visible) {
-            vrPanels.markDirty();
+            vrPanels.markPanelDirty('info');
+            if (state.playing && !state.staticMode) {
+              vrPanels.markPanelDirty('ctrl');
+            }
             vrPanels.update();
           }
         }
@@ -1120,6 +1349,8 @@ async function boot() {
       handleSelectNearbyAirport,
       clearSelection,
       clearSelectedNearbyAirport,
+      flagSelectedForInvestigation,
+      listInvestigations,
       setConfig: async (cfg) => {
         if (cfg.radiusKm != null) {
           state.radiusKm = cfg.radiusKm;

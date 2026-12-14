@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/icon-192.png?v=1">
   <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
   <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
-  <link rel="stylesheet" href="/static/styles.css?v=3.3">
+  <link rel="stylesheet" href="/static/styles.css?v=3.4">
   <script src="/vendor/aframe.min.js"></script>
   <script type="module" src="/vendor/the-mechanics/the-mechanics.js"></script>
 </head>
@@ -20,7 +20,7 @@
   <a-scene
     id="fs-scene"
     background="color: #02050b"
-    renderer="antialias: true; foveationLevel: 0; preserveDrawingBuffer: true"
+    renderer="antialias: true; foveationLevel: 1"
     loading-screen="enabled: false"
     webxr="optionalFeatures: local-floor, bounded-floor, hand-tracking"
     vr-mode-ui="enabled: true"
@@ -296,9 +296,21 @@
           <button id="btn-clear-selection" class="tm-btn tm-btn--sm">Clear</button>
         </div>
         <div id="inspector-body" class="fs-mono fs-inspector__body"></div>
-        <div class="fs-btn-row">
-          <button id="btn-zoom-route" class="tm-btn tm-btn--sm tm-btn--primary">Zoom Full Route</button>
+        <div class="fs-btn-row" style="margin-top:6px;">
+          <select id="inv-category-select" class="tm-select fs-select fs-select--compact" aria-label="Investigation category">
+            <option value="horizontal_jump">Horizontal jump</option>
+            <option value="vertical_anomaly">Altitude anomaly</option>
+            <option value="ground_movement">Ground movement</option>
+            <option value="incorrect_connection">Bad connection</option>
+            <option value="missing_observations">Missing obs</option>
+            <option value="other" selected>Other anomaly</option>
+          </select>
         </div>
+        <div class="fs-btn-row" style="margin-top:6px;">
+          <button id="btn-zoom-route" class="tm-btn tm-btn--sm tm-btn--primary">Zoom Full Route</button>
+          <button id="btn-flag-investigation" class="tm-btn tm-btn--sm">Flag for Investigation</button>
+        </div>
+        <div id="inv-status-msg" class="fs-meta-line fs-mono" hidden></div>
       </div>
     </aside>
 
@@ -342,6 +354,6 @@
     <div id="loading-pill" class="fs-loading fs-mono" hidden>Loading trajectories…</div>
   </div>
 
-  <script type="module" src="/static/app.js?v=3.3"></script>
+  <script type="module" src="/static/app.js?v=3.4"></script>
 </body>
 </html>

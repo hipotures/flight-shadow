@@ -888,16 +888,24 @@ export class VrPanelRig {
       const frameMs = r.avgFrameMs || 0;
       const budgetRatio = Math.min(1.5, frameMs / 13.9);
       const budgetCol = frameMs <= 13.9 ? '#4ade80' : frameMs <= 18.0 ? '#fbbf24' : '#f87171';
-      drawText(c, `FRAME: ${r.fps ? r.fps.toFixed(0) : '—'} FPS (${frameMs.toFixed(1)} ms / 13.9 ms 72Hz)`, 28, 102, {
-        size: 20,
+      const xrHzStr = r.xrFrameRate ? ` · XR ${Math.round(r.xrFrameRate)}Hz` : '';
+      drawText(c, `APP FRAME: ${r.fps ? r.fps.toFixed(0) : '—'} FPS (${frameMs.toFixed(1)} ms${xrHzStr})`, 28, 98, {
+        size: 19,
         font: MONO,
         color: budgetCol,
       });
+      drawText(
+        c,
+        `p50 ${(r.p50Ms || 0).toFixed(1)}  p95 ${(r.p95Ms || 0).toFixed(1)}  p99 ${(r.p99Ms || 0).toFixed(1)}  max ${(r.maxFrameMs || 0).toFixed(1)} ms  long:${r.longFrameCount || 0}`,
+        28,
+        122,
+        { size: 15, font: MONO, color: '#94a3b8' }
+      );
       c.fillStyle = 'rgba(26, 36, 56, 0.95)';
-      roundRect(c, 28, 116, 704, 14, 4);
+      roundRect(c, 28, 132, 704, 12, 4);
       c.fill();
       c.fillStyle = budgetCol;
-      roundRect(c, 28, 116, Math.min(704, (budgetRatio / 1.5) * 704), 14, 4);
+      roundRect(c, 28, 132, Math.min(704, (budgetRatio / 1.5) * 704), 12, 4);
       c.fill();
 
       const styleStr =
@@ -911,15 +919,15 @@ export class VrPanelRig {
         `GPU Buffer: ${((gpu.gpuBytes || 0) / (1024 * 1024)).toFixed(1)} MB   Quality: ${r.qualityPreset || 'auto'}`,
         `API FSB1:   ${api.fetchMs ? api.fetchMs.toFixed(0) : '—'} ms  (${((api.payloadBytes || 0) / 1024).toFixed(0)} KB)`,
       ];
-      let ly = 166;
+      let ly = 176;
       for (const ln of lines) {
         const isWarn = ln.includes('LIMIT HIT') || ln.includes('(Auto)');
         drawText(c, ln, 28, ly, { size: 18, font: MONO, color: isWarn ? '#fde68a' : '#cbd5e1' });
-        ly += 32;
+        ly += 31;
       }
 
       c.fillStyle = 'rgba(120, 152, 196, 0.25)';
-      c.fillRect(28, 338, 704, 2);
+      c.fillRect(28, 340, 704, 2);
 
       const selAp = this.actions.getSelectedAirport();
       const selText = this.actions.getSelectedInspectorText();
@@ -960,11 +968,27 @@ export class VrPanelRig {
         });
       } else if (selText) {
         drawText(c, 'SELECTED TRAJECTORY', 28, 382, { size: 23, weight: 700, color: '#fbbf24' });
-        let sy = 424;
+        let sy = 420;
         for (const row of selText.split('\n')) {
           drawText(c, row, 28, sy, { size: 19, font: MONO, color: '#f1f5f9' });
-          sy += 35;
+          sy += 34;
         }
+        const invStatus = this.actions.getInvestigationStatus();
+        const flagLbl =
+          invStatus.state === 'saving'
+            ? 'Saving…'
+            : invStatus.state === 'saved'
+              ? '✓ Saved for Investigation'
+              : invStatus.state === 'error'
+                ? 'Save Failed — Retry'
+                : 'Flag for Investigation';
+        p.button(c, 28, 804, 704, 56, flagLbl, () => this.actions.flagSelectedForInvestigation(), {
+          warn: invStatus.state !== 'saved',
+          active: invStatus.state === 'saved',
+          disabled: invStatus.state === 'saving',
+          fontSize: 20,
+          hoverWidget: hov,
+        });
         p.button(c, 28, 876, 340, 62, 'Zoom Full Route', () => this.actions.zoomSelectedRoute(), {
           accent: true,
           hoverWidget: hov,
@@ -1121,28 +1145,46 @@ export class VrPanelRig {
         }
       );
 
-      // Section 2: Label Visibility
-      drawText(c, 'LABEL VISIBILITY (INDEPENDENT OF MARKERS & RUNWAYS)', 28, 400, { size: 18, weight: 700, color: '#38bdf8' });
-      p.button(c, 28, 416, 200, 48, lblCfg.global ? 'All Labels: ON' : 'All Labels: OFF', () => this.actions.toggleLabelsVisible(), {
+      // Section 2: Label Visibility & Size Multiplier
+      drawText(c, 'LABEL VISIBILITY & SIZE (INDEPENDENT OF MARKERS & RUNWAYS)', 28, 396, { size: 17, weight: 700, color: '#38bdf8' });
+      p.button(c, 28, 412, 152, 48, lblCfg.global ? 'All: ON' : 'All: OFF', () => this.actions.toggleLabelsVisible(), {
         active: lblCfg.global,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
-      p.button(c, 240, 416, 200, 48, lblCfg.airports ? 'Airports: ON' : 'Airports: OFF', () => this.actions.toggleLabelCategory('airports'), {
+      p.button(c, 188, 412, 148, 48, lblCfg.airports ? 'Apts: ON' : 'Apts: OFF', () => this.actions.toggleLabelCategory('airports'), {
         active: lblCfg.airports && lblCfg.global,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
-      p.button(c, 452, 416, 200, 48, lblCfg.aircraft ? 'Aircraft: ON' : 'Aircraft: OFF', () => this.actions.toggleLabelCategory('aircraft'), {
+      p.button(c, 344, 412, 144, 48, lblCfg.aircraft ? 'AC: ON' : 'AC: OFF', () => this.actions.toggleLabelCategory('aircraft'), {
         active: lblCfg.aircraft && lblCfg.global,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
-      p.button(c, 664, 416, 208, 48, lblCfg.runways ? 'Runways: ON' : 'Runways: OFF', () => this.actions.toggleLabelCategory('runways'), {
+      p.button(c, 496, 412, 142, 48, lblCfg.runways ? 'Rwy: ON' : 'Rwy: OFF', () => this.actions.toggleLabelCategory('runways'), {
         active: lblCfg.runways && lblCfg.global,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
+      p.stepper(
+        c,
+        646,
+        412,
+        226,
+        48,
+        'LABEL SIZE',
+        `${(lblCfg.scale || 1.15).toFixed(2)}×`,
+        () => this.actions.stepLabelScale(-0.1),
+        () => this.actions.stepLabelScale(0.1),
+        {
+          id: 'set:lblscale',
+          btnW: 40,
+          atMin: (lblCfg.scale || 1.15) <= 0.61,
+          atMax: (lblCfg.scale || 1.15) >= 1.79,
+          hoverWidget: hov,
+        }
+      );
 
       // Section 3: Panel Anchoring & Layout Recovery
       drawText(c, 'SPATIAL PANEL ANCHORING & RECOVERY', 28, 506, { size: 18, weight: 700, color: '#38bdf8' });
@@ -1182,10 +1224,17 @@ export class VrPanelRig {
         gy += 32;
       }
 
-      // Bottom action bar
-      p.button(c, 28, 840, 280, 52, 'Reset Comfort Defaults', () => this.actions.resetNavDefaults(), {
+      // Bottom action bar (includes XR Diagnostic Scene toggle to isolate Quest 3 head tracking)
+      const diagOn = this.actions.getDiagnosticMode();
+      p.button(c, 28, 840, 260, 52, 'Reset Comfort Defaults', () => this.actions.resetNavDefaults(), {
         warn: true,
-        fontSize: 18,
+        fontSize: 17,
+        hoverWidget: hov,
+      });
+      p.button(c, 304, 840, 336, 52, diagOn ? 'XR Diag Scene: ON' : 'XR Diag Scene: OFF', () => this.actions.toggleDiagnosticMode(), {
+        active: diagOn,
+        mono: true,
+        fontSize: 17,
         hoverWidget: hov,
       });
       p.button(c, 656, 840, 216, 52, 'Close Settings', () => this.toggleSettingsPanel(), {
@@ -1378,6 +1427,10 @@ export class VrPanelRig {
 
   markDirty() {
     for (const p of Object.values(this.panels)) p.dirty = true;
+  }
+
+  markPanelDirty(name) {
+    if (this.panels[name]) this.panels[name].dirty = true;
   }
 
   update() {

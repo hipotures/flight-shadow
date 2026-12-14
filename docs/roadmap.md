@@ -67,7 +67,18 @@ See [m3.3-headset-feedback.md](m3.3-headset-feedback.md) for physical-headset ob
 - [x] **P0 Panel orientation, anchoring & occlusion**: Roll-free observer-facing grab orientation (`computeObserverFacingLocalQuat`), `Follow Observer` (default under `#rig`) vs `World Locked` anchoring, `Lock Panels`, hardware Z-buffer depth occlusion (`depthTest`/`depthWrite`), simultaneous two-controller raycasting, and reliable Recenter / Hold-`A` Reset.
 - [x] **P1 Adaptive quality, labels, selection & data integrity**: Separate requested vs effective trajectory style with hysteresis/cooldown & indicator, full preference preservation across airport changes, observer-position billboarding with decoupled bounded airport label scaling, global + per-category label toggles, airport hover/selection/direct-teleport feedback, empty-space/re-click trajectory deselection, and missing-altitude 3D gap handling (`N203DS` / `a19d84`).
 - [x] **P2 Ergonomics & visuals**: Dedicated `VR SETTINGS & COMFORT` panel, `R-Grip + R-Stick` continuous pivot scaling, `L/R-Stick` press shortcuts, press-and-hold numeric steppers with min/max indicators, shared-ring parallel-transport `Spatial Tubes`, stabilized ground-ops aircraft headings, high-contrast VR Radar Shadow mark (`/assets/flightshadow-vr.svg`), and application-wide Metric/Aviation/Imperial units.
-- [ ] Complete physical Meta Quest 3 acceptance checklist for M3.3 on the target headset.
+- [x] Complete third physical Meta Quest 3 test (M3.3 baseline `31bd47d`/`3f6be3a`: verified panel orientation, Follow Observer, depth occlusion, Smooth Turn, focal scaling, deselection, Auto quality stability; findings captured in M3.4).
+
+## M3.4 — VR Stability, Rendering Refinement & Diagnostic Tools (Implemented; pending physical Quest 3 acceptance)
+
+See [m3.4-headset-feedback.md](m3.4-headset-feedback.md) for physical-headset observations, confirmed root causes, Web Worker pipeline benchmarks, the agent investigation workflow, and the next on-device Quest 3 acceptance checklist.
+
+- [x] **P0 XR stability & diagnostics**: Removed `preserveDrawingBuffer: true`, enabled `foveationLevel: 1`, eliminated duplicate `camEl` `local-floor` offset, throttled VR panel texture redraws to targeted 500 ms updates, added `p50/p95/p99/max/long-frame/XR Hz` frame-pacing telemetry, and added a 1-click **XR Diagnostic Scene** toggle.
+- [x] **P0 Non-blocking airport teleportation**: Offloaded FSB1 decode, curved-Earth ENU transform, and GPU buffer construction into `web/static/track-worker.js` using zero-copy Transferable `ArrayBuffer`s (`0.4 ms` main-thread commit on 1M-point 24h KJFK dataset).
+- [x] **P1 Interaction & rendering correctness**: Predictable VR airport framing on teleport, `depthTest: true` on selected-aircraft labels, exact `hitPoint` controller ray termination, latched/debounced global label toggle, high-DPI mipmapped label hierarchy with adjustable VR Label Size, full-route rendering style consistency, and Left-Grip + Left-Stick conflict fix.
+- [x] **P1 Persistent trajectory investigation tool**: Durable ClickHouse `trajectory_investigations` table + `POST/GET/PATCH /api/v1/investigations` API + desktop & VR **Flag for Investigation** button with backend-confirmed persistence.
+- [x] **P2 Visual refinement**: 8-sided (6-sided Balanced/Perf) volumetric cylindrical Spatial Tubes with directional + specular + Fresnel shading, and slender Radar Shadow segmented airport hover/selection reticles.
+- [ ] Complete physical Meta Quest 3 acceptance checklist for M3.4 on the target headset.
 
 ## M4 — Multiresolution flow and larger archives
 

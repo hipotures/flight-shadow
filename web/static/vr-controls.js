@@ -74,6 +74,12 @@ export class VrControllerManager {
     this.tmpA = new THREE.Vector3();
     this.tmpB = new THREE.Vector3();
     this.tmpC = new THREE.Vector3();
+    this.tmpD = new THREE.Vector3();
+    this.tmpE = new THREE.Vector3();
+    this.tmpQuat = new THREE.Quaternion();
+    this.leftThumbLatched = false;
+    this.lastLabelToggleMs = 0;
+    this.rightThumbLatched = false;
 
     this._initLaserBeams();
     this._bindEvents();
@@ -149,11 +155,22 @@ export class VrControllerManager {
     };
   }
 
+  _suppressBuiltinLine(el) {
+    if (!el) return;
+    try {
+      el.setAttribute('raycaster', 'showLine: false; enabled: false');
+      el.setAttribute('line', 'visible: false');
+      const lineObj = el.getObject3D && el.getObject3D('line');
+      if (lineObj) lineObj.visible = false;
+    } catch (_) {}
+  }
+
   _bindEvents() {
     this.sceneEl.addEventListener('enter-vr', () => this.onEnterVr());
     this.sceneEl.addEventListener('exit-vr', () => this.onExitVr());
 
     if (this.lcEl) {
+      this.lcEl.addEventListener('controllerconnected', () => this._suppressBuiltinLine(this.lcEl));
       this.lcEl.addEventListener('thumbstickmoved', (e) => {
         this.leftStick.x = e.detail.x || 0;
         this.leftStick.y = e.detail.y || 0;
@@ -172,15 +189,23 @@ export class VrControllerManager {
         this._setBeamsVisible(showBeams);
         this._pulseHaptic('left', 0.18, 20);
       });
-      // L-Thumbstick press: Global Labels ON/OFF shortcut
+      // L-Thumbstick press: Global Labels ON/OFF shortcut (latched + debounced against Quest stick bounce)
       this.lcEl.addEventListener('thumbstickdown', () => {
+        const now = performance.now();
+        if (this.leftThumbLatched || now - this.lastLabelToggleMs < 220) return;
+        this.leftThumbLatched = true;
+        this.lastLabelToggleMs = now;
         this.actions.toggleLabelsVisible();
         this._pulseHaptic('left', 0.22, 24);
         this.panelRig.markDirty();
       });
+      this.lcEl.addEventListener('thumbstickup', () => {
+        this.leftThumbLatched = false;
+      });
     }
 
     if (this.rcEl) {
+      this.rcEl.addEventListener('controllerconnected', () => this._suppressBuiltinLine(this.rcEl));
       this.rcEl.addEventListener('thumbstickmoved', (e) => {
         this.rightStick.x = e.detail.x || 0;
         this.rightStick.y = e.detail.y || 0;
@@ -206,10 +231,15 @@ export class VrControllerManager {
       });
       // R-Thumbstick press: Clear Selection shortcut
       this.rcEl.addEventListener('thumbstickdown', () => {
+        if (this.rightThumbLatched) return;
+        this.rightThumbLatched = true;
         this.actions.clearSelection();
         this.actions.clearSelectedAirport();
         this._pulseHaptic('right', 0.22, 24);
         this.panelRig.markDirty();
+      });
+      this.rcEl.addEventListener('thumbstickup', () => {
+        this.rightThumbLatched = false;
       });
     }
   }
@@ -237,17 +267,23 @@ export class VrControllerManager {
     const uiLayer = document.getElementById('ui-layer');
     if (uiLayer) uiLayer.hidden = true;
 
+    this._suppressBuiltinLine(this.lcEl);
+    this._suppressBuiltinLine(this.rcEl);
+
+    // Keep camEl at identity in VR: WebXR local-floor applies real eye height directly to camera!
     this.rigEl.object3D.position.set(0, 0, 0);
     this.rigEl.object3D.rotation.set(0, 0, 0);
-    this.camEl.object3D.position.set(0, 1.6, 0);
+    this.camEl.object3D.position.set(0, 0, 0);
     this.camEl.object3D.quaternion.identity();
+    const cam = this.camEl.getObject3D('camera');
+    if (cam) {
+      cam.far = 800;
+      cam.updateProjectionMatrix();
+    }
     this.moveVel.set(0, 0, 0);
 
     const s = this.actions.getState();
-    const rKm = Math.max(10, (s && s.radiusKm) || 50);
-    const vrScale = Math.max(0.0022, Math.min(0.06, 1.75 / rKm));
-    this.worldObj.scale.setScalar(vrScale);
-    this.worldObj.position.set(0, 0.95, -2.1);
+    this.resetFramingForAirport((s && s.radiusKm) || 50);
 
     this._setBeamsVisible(true);
     this.panelRig.uiMode = 0;
@@ -256,10 +292,33 @@ export class VrControllerManager {
     this.panelRig.markDirty();
   }
 
+  /**
+   * Place the observer in a predictable, comfortable position relative to the destination
+   * airport on teleportation (clearing stale locomotion/grab offsets without resetting preferences).
+   */
+  resetFramingForAirport(radiusKm = 50) {
+    if (!this.inVr) return;
+    const rKm = Math.max(10, radiusKm || 50);
+    const vrScale = Math.max(0.0022, Math.min(0.06, 1.75 / rKm));
+    this.rigEl.object3D.position.set(0, 0, 0);
+    this.moveVel.set(0, 0, 0);
+    this.grabState = null;
+    this.twoGripState = null;
+    this.worldObj.scale.setScalar(vrScale);
+    this.worldObj.position.set(0, 0.95, -2.1);
+    this.worldObj.updateMatrixWorld(true);
+  }
+
   onExitVr() {
     this.inVr = false;
     const uiLayer = document.getElementById('ui-layer');
     if (uiLayer) uiLayer.hidden = false;
+
+    const cam = this.camEl.getObject3D('camera');
+    if (cam) {
+      cam.far = 6000;
+      cam.updateProjectionMatrix();
+    }
 
     this._setBeamsVisible(false);
     this.panelRig.setVisible(false);
@@ -337,6 +396,7 @@ export class VrControllerManager {
     if (!this.panelRig.root.visible) return null;
     const ray = rayOpt || this.getControllerRay(hand);
     if (!ray) return null;
+    this.panelRig.root.updateMatrixWorld(true);
     this.raycaster.set(ray.origin, ray.dir);
     // intersectObjects returns hits sorted ascending by distance -> hits[0] is frontmost visible panel
     const hits = this.raycaster.intersectObjects(this.panelRig.getMeshes(), false);
@@ -354,32 +414,42 @@ export class VrControllerManager {
     };
   }
 
-  _updateBeamVisual(hand, ray, hitDist, hasHit, reticleColor = 0xffffff) {
+  _updateBeamVisual(hand, ray, hitDist, hasHit, reticleColor = 0xffffff, hitPointOpt = null) {
     const beam = this.beams[hand];
     if (!beam || !beam.line.visible || !ray) return;
-    const dist = Math.max(0.05, Math.min(DEFAULT_RAY_LENGTH, hitDist));
     const p = beam.positions;
     p[0] = ray.origin.x;
     p[1] = ray.origin.y;
     p[2] = ray.origin.z;
-    p[3] = ray.origin.x + ray.dir.x * dist;
-    p[4] = ray.origin.y + ray.dir.y * dist;
-    p[5] = ray.origin.z + ray.dir.z * dist;
-    beam.line.geometry.attributes.position.needsUpdate = true;
 
     if (hasHit) {
-      // Pull reticle 4 mm toward controller so it never z-fights with panel depthWrite
-      const rDist = Math.max(0.04, dist - 0.004);
-      beam.reticle.position.set(
-        ray.origin.x + ray.dir.x * rDist,
-        ray.origin.y + ray.dir.y * rDist,
-        ray.origin.z + ray.dir.z * rDist
-      );
+      // Terminate BOTH the visible ray endpoint and the reticle dot at the EXACT same surface point
+      // pulled 4 mm toward the controller so the ray can NEVER visually penetrate a panel.
+      let ex, ey, ez;
+      if (hitPointOpt) {
+        ex = hitPointOpt.x - ray.dir.x * 0.004;
+        ey = hitPointOpt.y - ray.dir.y * 0.004;
+        ez = hitPointOpt.z - ray.dir.z * 0.004;
+      } else {
+        const dist = Math.max(0.04, Math.min(DEFAULT_RAY_LENGTH, hitDist) - 0.004);
+        ex = ray.origin.x + ray.dir.x * dist;
+        ey = ray.origin.y + ray.dir.y * dist;
+        ez = ray.origin.z + ray.dir.z * dist;
+      }
+      p[3] = ex;
+      p[4] = ey;
+      p[5] = ez;
+      beam.reticle.position.set(ex, ey, ez);
       beam.reticle.material.color.setHex(reticleColor);
       beam.reticle.visible = true;
     } else {
+      const dist = Math.max(0.05, Math.min(DEFAULT_RAY_LENGTH, hitDist));
+      p[3] = ray.origin.x + ray.dir.x * dist;
+      p[4] = ray.origin.y + ray.dir.y * dist;
+      p[5] = ray.origin.z + ray.dir.z * dist;
       beam.reticle.visible = false;
     }
+    beam.line.geometry.attributes.position.needsUpdate = true;
   }
 
   _onTriggerDown(hand) {
@@ -641,24 +711,33 @@ export class VrControllerManager {
       }
     }
 
-    // Update BOTH laser beams independently so neither controller passes through panels or airports
+    // Update BOTH laser beams independently so neither controller penetrates panels or airports
     for (const [hand, ray, pHit] of [
       ['right', rayR, panelHitR],
       ['left', rayL, panelHitL],
     ]) {
       if (this.draggingPanel && this.draggingPanel.hand === hand) {
-        this._updateBeamVisual(hand, ray, this.draggingPanel.dist, true, 0xfbbf24);
+        // Re-raycast dragged panel after its new pose so beam terminates exactly on its surface
+        const dragHit = this._raycastPanel(hand, ray);
+        this._updateBeamVisual(
+          hand,
+          ray,
+          dragHit ? dragHit.distance : this.draggingPanel.dist,
+          true,
+          0xfbbf24,
+          dragHit ? dragHit.point : null
+        );
         continue;
       }
       if (pHit) {
         if (!hoverWidget && pHit.widget) hoverWidget = pHit.widget;
-        this._updateBeamVisual(hand, ray, pHit.distance, true, 0xffffff);
+        this._updateBeamVisual(hand, ray, pHit.distance, true, 0xffffff, pHit.point);
       } else if (ray) {
         // Check interactive nearby airport target in open space for hover highlight & laser termination
         const apHit = this.scene.pickAirportByRay(ray.origin, ray.dir, false);
         if (apHit) {
           if (!hoveredAirport) hoveredAirport = apHit;
-          this._updateBeamVisual(hand, ray, apHit.distance, true, 0x38bdf8);
+          this._updateBeamVisual(hand, ray, apHit.distance, true, 0x38bdf8, apHit.hitPoint);
         } else {
           this._updateBeamVisual(hand, ray, DEFAULT_RAY_LENGTH, false);
         }
@@ -713,23 +792,31 @@ export class VrControllerManager {
     }
 
     // 4. Frame-rate-independent Configurable Comfort Navigation
+    // M3.4: Disable left-stick locomotion whenever Left Grip / world grab is held to prevent
+    // conflicting rig + worldObj positive-feedback jumps!
     const cfg = this.navSettings;
     const rig = this.rigEl.object3D;
 
     const targetVel = this.tmpC.set(0, 0, 0);
-    if (!this.draggingPanel || this.draggingPanel.hand !== 'left') {
+    const leftStickFree =
+      (!this.draggingPanel || this.draggingPanel.hand !== 'left') &&
+      !this.leftGrip &&
+      !this.grabState &&
+      !this.twoGripState;
+    if (leftStickFree) {
       const lx = this._applyDeadzone(this.leftStick.x);
       const ly = this._applyDeadzone(this.leftStick.y);
       if (lx !== 0 || ly !== 0) {
-        const fwd = new this.THREE.Vector3();
-        camObj.getWorldDirection(fwd);
-        fwd.y = 0;
-        if (fwd.lengthSq() > 1e-4) fwd.normalize();
-        const right = new this.THREE.Vector3(-fwd.z, 0, fwd.x);
+        camObj.getWorldDirection(this.tmpD);
+        this.tmpD.y = 0;
+        if (this.tmpD.lengthSq() > 1e-4) this.tmpD.normalize();
+        this.tmpE.set(-this.tmpD.z, 0, this.tmpD.x);
         const speed = cfg.maxSpeed * cfg.moveSensitivity;
-        targetVel.addScaledVector(right, lx * speed);
-        targetVel.addScaledVector(fwd, -ly * speed);
+        targetVel.addScaledVector(this.tmpE, lx * speed);
+        targetVel.addScaledVector(this.tmpD, -ly * speed);
       }
+    } else {
+      this.moveVel.set(0, 0, 0);
     }
 
     if (cfg.accelMode === 'off') {
