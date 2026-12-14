@@ -18,6 +18,7 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub struct BenchmarkContext {
     pub run_id: String,
     pub scenario: String,
+    pub commit: String,
 }
 
 tokio::task_local! {
@@ -96,6 +97,9 @@ impl QueryTag {
             }
             if !bm.scenario.is_empty() {
                 map.insert("benchmark_scenario".to_string(), json!(bm.scenario));
+            }
+            if !bm.commit.is_empty() {
+                map.insert("benchmark_commit".to_string(), json!(bm.commit));
             }
         }
         obj.to_string()

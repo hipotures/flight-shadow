@@ -1053,6 +1053,16 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     env_before = capture_environment_snapshot(args.base_url, ch, insecure=args.insecure)
     commit = env_before.get("git_commit", "unknown")
+    is_dirty = bool(env_before.get("build_dirty", False)) or bool(env_before.get("local_git_dirty", False))
+    if is_dirty:
+        msg = (
+            f"dirty build/working tree detected (server={commit}, "
+            f"local={env_before.get('local_git_commit')}, local_dirty={env_before.get('local_git_dirty')})"
+        )
+        if args.require_clean:
+            print(f"Error: --require-clean specified, aborting: {msg}", file=sys.stderr)
+            return 2
+        print(f"Warning: {msg}", file=sys.stderr)
     ts_slug = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{ts_slug}-{commit}"
     out_dir = Path(args.output_dir) / run_id
@@ -1075,7 +1085,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             op.path,
             timeout=args.timeout,
             insecure=args.insecure,
-            headers={"X-Benchmark-Run": run_id, "X-Benchmark-Scenario": op.scenario},
+            headers={
+                "X-Benchmark-Run": run_id,
+                "X-Benchmark-Scenario": op.scenario,
+                "X-Benchmark-Commit": commit,
+            },
         )
         res.update({
             "iteration": iteration,
@@ -1325,6 +1339,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--timeout", type=float, default=60.0)
     r.add_argument("--insecure", action="store_true", help="Skip TLS verification for self-signed local certs")
     r.add_argument("--flush-logs", action="store_true", help="Execute SYSTEM FLUSH LOGS before correlating query_log")
+    r.add_argument("--require-clean", action="store_true", help="Abort if server build or local git tree has uncommitted changes")
     r.add_argument("--max-p95-regression-pct", type=float, default=25.0)
     r.add_argument("--max-mem-regression-pct", type=float, default=30.0)
     r.add_argument("--max-error-rate-pct", type=float, default=1.0)

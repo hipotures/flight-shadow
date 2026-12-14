@@ -31,6 +31,7 @@ const HEADER_CH_QUERY_ID: HeaderName = HeaderName::from_static("x-clickhouse-que
 const HEADER_SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
 const HEADER_BENCHMARK_RUN: HeaderName = HeaderName::from_static("x-benchmark-run");
 const HEADER_BENCHMARK_SCENARIO: HeaderName = HeaderName::from_static("x-benchmark-scenario");
+const HEADER_BENCHMARK_COMMIT: HeaderName = HeaderName::from_static("x-benchmark-commit");
 
 fn sanitize_benchmark_tag(raw: Option<&HeaderValue>) -> String {
     let Some(val) = raw.and_then(|v| v.to_str().ok()) else {
@@ -52,10 +53,19 @@ fn sanitize_benchmark_tag(raw: Option<&HeaderValue>) -> String {
 async fn propagate_benchmark_headers(req: Request, next: Next) -> Response {
     let run_id = sanitize_benchmark_tag(req.headers().get(&HEADER_BENCHMARK_RUN));
     let scenario = sanitize_benchmark_tag(req.headers().get(&HEADER_BENCHMARK_SCENARIO));
-    if run_id.is_empty() && scenario.is_empty() {
+    let commit = sanitize_benchmark_tag(req.headers().get(&HEADER_BENCHMARK_COMMIT));
+    if run_id.is_empty() && scenario.is_empty() && commit.is_empty() {
         return next.run(req).await;
     }
-    scope_benchmark_context(BenchmarkContext { run_id, scenario }, next.run(req)).await
+    scope_benchmark_context(
+        BenchmarkContext {
+            run_id,
+            scenario,
+            commit,
+        },
+        next.run(req),
+    )
+    .await
 }
 
 pub struct ApiError(StatusCode, String);

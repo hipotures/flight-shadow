@@ -4,9 +4,10 @@
 -- Every request sent by `scripts/benchmark.py` carries `X-Benchmark-Run` and
 -- `X-Benchmark-Scenario`, which `fs-server` propagates into `log_comment` JSON.
 
--- 1) Summary of recent benchmark runs
+-- 1) Summary of recent benchmark runs (with commit tag)
 SELECT
     JSONExtractString(log_comment, 'benchmark_run') AS benchmark_run,
+    JSONExtractString(log_comment, 'benchmark_commit') AS benchmark_commit,
     count() AS queries,
     round(sum(query_duration_ms), 1) AS total_ch_ms,
     round(quantile(0.50)(query_duration_ms), 1) AS p50_ms,
@@ -19,7 +20,7 @@ FROM system.query_log
 WHERE type = 'QueryFinish'
   AND JSONExtractString(log_comment, 'app') = 'flightshadow'
   AND JSONExtractString(log_comment, 'benchmark_run') != ''
-GROUP BY benchmark_run
+GROUP BY benchmark_run, benchmark_commit
 ORDER BY last_query_utc DESC
 LIMIT 20
 FORMAT PrettyCompact;
