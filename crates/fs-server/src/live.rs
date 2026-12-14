@@ -111,7 +111,6 @@ impl LiveAdsbProvider for SimulatedProvider {
 /// - geometric altitude, barometric-only altitude, missing altitude,
 /// - LIVE (<5s), PREDICTED (~8s), and STALE (~22s) observation ages.
 pub fn generate_simulated_aircraft(region: LiveRegion, now_ms: i64) -> Vec<LiveObservation> {
-    let t_s = (now_ms as f64 / 1000.0) % 7200.0;
     let cos_lat = region.lat_deg.to_radians().cos().abs().max(0.15);
     let m_per_deg_lat = 111_132.0;
     let m_per_deg_lon = 111_320.0 * cos_lat;
@@ -159,16 +158,19 @@ pub fn generate_simulated_aircraft(region: LiveRegion, now_ms: i64) -> Vec<LiveO
     let mut out = Vec::with_capacity(specs.len());
     for (idx, sp) in specs.iter().enumerate() {
         let obs_ms = now_ms - sp.delay_ms;
-        // Orbit smoothly within the observer's radius so aircraft stay visible indefinitely
-        let orbit_period = 240.0 + (idx as f64) * 37.0;
-        let phase = (t_s / orbit_period) * std::f64::consts::TAU;
-        let r_m = (sp.range_km * 1000.0).min(max_r_m * 0.85);
-        let az = sp.az0_deg.to_radians() + phase * if idx % 2 == 0 { 1.0 } else { -1.0 };
+        let obs_t_s = (obs_ms as f64 / 1000.0) % 86_400.0;
+        // Orbit at the EXACT physical angular velocity corresponding to `sp.gs_kt`
+        // so client-side 60/90 Hz kinematic dead-reckoning is 100% continuous between polls!
+        let r_m = (sp.range_km * 1000.0).min(max_r_m * 0.85).max(400.0);
+        let speed_mps = sp.gs_kt * fs_core::live::KNOTS_TO_MPS;
+        let dir_sign = if idx % 2 == 0 { 1.0 } else { -1.0 };
+        let omega_rad_s = (speed_mps / r_m) * dir_sign;
+        let az = sp.az0_deg.to_radians() + omega_rad_s * obs_t_s;
         let east_m = r_m * az.sin();
         let north_m = r_m * az.cos();
         let lat = region.lat_deg + north_m / m_per_deg_lat;
         let lon = region.lon_deg + east_m / m_per_deg_lon;
-        let dyn_track = (az.to_degrees() + if idx % 2 == 0 { 90.0 } else { 270.0 }).rem_euclid(360.0);
+        let dyn_track = (az.to_degrees() + if dir_sign > 0.0 { 90.0 } else { 270.0 }).rem_euclid(360.0);
 
         out.push(LiveObservation {
             icao_hex: sp.icao.to_string(),

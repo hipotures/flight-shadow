@@ -92,12 +92,13 @@ export function extrapolateEnu(ac, nowMs, cfg = DEFAULT_FRESHNESS) {
   const rawAgeS = Math.max(0, (nowMs - ac.source_observed_ms) / 1000);
   const freshness = classifyFreshness(rawAgeS, cfg);
   const base = ac.measured_enu_m || [0, 0, 0];
+  const minSpd = ac.on_ground ? 1.0 : 0.0;
   if (
-    ac.on_ground ||
     ac.ground_speed_kt == null ||
     ac.track_deg == null ||
     !Number.isFinite(ac.ground_speed_kt) ||
     !Number.isFinite(ac.track_deg) ||
+    ac.ground_speed_kt < minSpd ||
     freshness === 'EXPIRED'
   ) {
     return { enu: base.slice(), freshness, ageS: rawAgeS, predAgeS: 0, isPredicted: false };
@@ -111,7 +112,7 @@ export function extrapolateEnu(ac, nowMs, cfg = DEFAULT_FRESHNESS) {
   const ve = spd * Math.sin(rad);
   const vn = spd * Math.cos(rad);
   const vu =
-    ac.alt_m != null && ac.vertical_rate_fpm != null && Math.abs(ac.vertical_rate_fpm) <= 12000
+    !ac.on_ground && ac.alt_m != null && ac.vertical_rate_fpm != null && Math.abs(ac.vertical_rate_fpm) <= 12000
       ? ac.vertical_rate_fpm * FPM_TO_MPS
       : 0;
   return {
@@ -377,23 +378,32 @@ export class LiveSkyLayer {
   _makeTextSprite(text, color = '#e2e8f0', fontPx = 36, darkOutline = true) {
     const THREE = this.THREE;
     const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
+    const fontStr = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const mctx = c.getContext('2d');
+    mctx.font = fontStr;
+    const measuredW = Math.ceil(mctx.measureText(text).width);
+    const padX = Math.max(24, Math.ceil(fontPx * 0.8));
+    const padY = Math.max(16, Math.ceil(fontPx * 0.5));
+    c.width = Math.max(128, measuredW + padX * 2);
+    c.height = Math.max(96, fontPx + padY * 2);
     const ctx = c.getContext('2d');
-    ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = fontStr;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (darkOutline) {
-      ctx.lineWidth = 7;
+      ctx.lineWidth = Math.max(5, Math.round(fontPx * 0.22));
+      ctx.lineJoin = 'round';
       ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
-      ctx.strokeText(text, 64, 64);
+      ctx.strokeText(text, c.width / 2, c.height / 2);
     }
     ctx.fillStyle = color;
-    ctx.fillText(text, 64, 64);
+    ctx.fillText(text, c.width / 2, c.height / 2);
     const tex = new THREE.CanvasTexture(c);
     tex.needsUpdate = true;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
-    return new THREE.Sprite(mat);
+    const sp = new THREE.Sprite(mat);
+    sp.userData.aspect = c.width / c.height;
+    return sp;
   }
 
   _makeCalloutSprite() {
@@ -536,9 +546,10 @@ export class LiveSkyLayer {
       const du = (lm.elevation_m || 0) - obsAlt;
       const [x, y, z] = enuToSkyDome([de, dn, du], SKY_DOME_RADIUS_M - 3);
 
-      const sp = this._makeTextSprite(`▲ ${lm.name.slice(0, 14)}`, '#fbbf24', 22, true);
+      const sp = this._makeTextSprite(`▲ ${lm.name}`, '#fbbf24', 28, true);
+      const h = 11;
       sp.position.set(x, Math.max(y, 4) + 7, z);
-      sp.scale.set(22, 22, 1);
+      sp.scale.set(h * (sp.userData.aspect || 2.5), h, 1);
       this.landmarkGroup.add(sp);
 
       const pinGeo = new THREE.BufferGeometry().setFromPoints([
@@ -664,19 +675,19 @@ export class LiveSkyLayer {
 
   _applySnapshot(list) {
     this.aircraftMap.clear();
-    const now = performance.now();
     for (const ac of list) {
       this.aircraftMap.set(ac.icao_hex, {
         data: ac,
-        blendFromEnu: ac.predicted_enu_m || ac.measured_enu_m,
-        blendStartMs: now,
+        residualEnu: [0, 0, 0],
+        lastTickPerfMs: performance.now(),
         trailEnu: (ac.trail || []).map((pt) => this._trailPtToEnu(pt)).filter(Boolean),
       });
     }
   }
 
   _applyDelta(updated, removed) {
-    const now = performance.now();
+    const nowUtcMs = Date.now();
+    const nowPerf = performance.now();
     for (const icao of removed) {
       this.aircraftMap.delete(icao);
       if (this.selectedIcao === icao) this.selectedIcao = null;
@@ -688,10 +699,22 @@ export class LiveSkyLayer {
         trailEnu.push(ac.measured_enu_m);
         if (trailEnu.length > 90) trailEnu.shift();
       }
+      // Compute residual between previous rendered position and new continuous prediction
+      // so exponential decay eliminates any step without halting motion!
+      let residualEnu = [0, 0, 0];
+      if (prev && prev.lastRenderedEnu) {
+        const newPred = extrapolateEnu(ac, nowUtcMs).enu;
+        residualEnu = [
+          prev.lastRenderedEnu[0] - newPred[0],
+          prev.lastRenderedEnu[1] - newPred[1],
+          prev.lastRenderedEnu[2] - newPred[2],
+        ];
+      }
       this.aircraftMap.set(ac.icao_hex, {
         data: ac,
-        blendFromEnu: prev?.lastRenderedEnu || ac.measured_enu_m,
-        blendStartMs: now,
+        residualEnu,
+        lastTickPerfMs: nowPerf,
+        lastRenderedEnu: prev?.lastRenderedEnu || null,
         trailEnu,
       });
     }
@@ -738,15 +761,21 @@ export class LiveSkyLayer {
       const pred = extrapolateEnu(ac, nowUtcMs);
       if (pred.freshness === 'EXPIRED') continue;
 
-      // Smooth 500 ms visual blending after each new observation to avoid jarring jumps
-      const blendT = Math.min(1, (nowPerf - entry.blendStartMs) / 500);
-      const smoothEnu = entry.blendFromEnu
-        ? [
-            entry.blendFromEnu[0] + (pred.enu[0] - entry.blendFromEnu[0]) * blendT,
-            entry.blendFromEnu[1] + (pred.enu[1] - entry.blendFromEnu[1]) * blendT,
-            entry.blendFromEnu[2] + (pred.enu[2] - entry.blendFromEnu[2]) * blendT,
-          ]
-        : pred.enu;
+      // Exponentially decay residual correction while continuously extrapolating every frame
+      const dtSec = Math.min(0.25, Math.max(0.0, (nowPerf - (entry.lastTickPerfMs || nowPerf)) / 1000));
+      entry.lastTickPerfMs = nowPerf;
+      const decay = Math.exp(-dtSec / 0.45);
+      if (entry.residualEnu) {
+        entry.residualEnu[0] *= decay;
+        entry.residualEnu[1] *= decay;
+        entry.residualEnu[2] *= decay;
+      }
+      const res = entry.residualEnu || [0, 0, 0];
+      const smoothEnu = [
+        pred.enu[0] + res[0],
+        pred.enu[1] + res[1],
+        pred.enu[2] + res[2],
+      ];
       entry.lastRenderedEnu = smoothEnu;
 
       const [px, py, pz] = enuToSkyDome(smoothEnu, SKY_DOME_RADIUS_M);
