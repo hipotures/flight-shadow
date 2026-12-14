@@ -293,6 +293,9 @@ export class FlightShadowScene {
     this.orbitYaw = 0.55;
     this.orbitPitch = 0.48;
     this.orbitDist = 52; // km
+    this.liveSkyMode = false;
+    this.liveCamYaw = 0.0; // radians clockwise from North (-Z)
+    this.liveCamPitch = 0.22; // radians above horizon (+up)
     this.spatialScale = 1.0;
     this.keys = new Set();
 
@@ -417,7 +420,10 @@ export class FlightShadowScene {
       lastX = e.clientX;
       lastY = e.clientY;
 
-      if (panMode) {
+      if (this.liveSkyMode) {
+        this.liveCamYaw -= dx * 0.0045;
+        this.liveCamPitch = Math.max(-0.35, Math.min(Math.PI * 0.48, this.liveCamPitch + dy * 0.0045));
+      } else if (panMode) {
         const panScale = this.orbitDist * 0.0016;
         const cosY = Math.cos(this.orbitYaw);
         const sinY = Math.sin(this.orbitYaw);
@@ -706,10 +712,24 @@ export class FlightShadowScene {
     this.applyCamera();
   }
 
+  setLiveSkyCameraMode(enabled) {
+    this.liveSkyMode = Boolean(enabled);
+    if (this.liveSkyMode) {
+      this.liveCamYaw = 0.0; // Face True North (-Z) with East (+X) on the right
+      this.liveCamPitch = 0.22; // Slightly elevated toward the sky
+    }
+    this.applyCamera();
+  }
+
   applyCamera() {
     if (this.sceneEl.is('vr-mode')) return;
     const THREE = this.THREE;
     const camGroup = this.camEl.object3D;
+    if (this.liveSkyMode) {
+      camGroup.position.set(0, 1.7, 0);
+      camGroup.rotation.set(this.liveCamPitch, -this.liveCamYaw, 0, 'YXZ');
+      return;
+    }
     const r = this.orbitDist;
     const cosP = Math.cos(this.orbitPitch);
     const x = this.orbitTarget.x + r * cosP * Math.sin(this.orbitYaw);

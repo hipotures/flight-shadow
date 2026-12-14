@@ -1640,13 +1640,11 @@ async function boot() {
       liveSky.setActive(isLive);
 
       if (isLive) {
-        // Place desktop camera at sky-dome origin looking up toward sky horizon
         if (!sceneEl.is('vr-mode')) {
-          const camObj = camEl.object3D;
-          camObj.position.set(0, 1.7, 0.01);
-          camObj.lookAt(0, 45, -180);
+          scene.setLiveSkyCameraMode(true);
         }
       } else {
+        scene.setLiveSkyCameraMode(false);
         setSimulatedPassthrough(false);
         scene.setCameraPreset('fountain', state.radiusKm);
       }
@@ -1892,6 +1890,7 @@ async function boot() {
     }
     if ($('btn-live-yaw-minus')) $('btn-live-yaw-minus').addEventListener('click', () => liveSky.adjustFineYaw(-0.5));
     if ($('btn-live-yaw-plus')) $('btn-live-yaw-plus').addEventListener('click', () => liveSky.adjustFineYaw(0.5));
+    if ($('btn-live-yaw-flip')) $('btn-live-yaw-flip').addEventListener('click', () => liveSky.adjustFineYaw(180));
     if ($('btn-enter-ar')) $('btn-enter-ar').addEventListener('click', enterLiveArSession);
     if ($('btn-sim-passthrough')) {
       $('btn-sim-passthrough').addEventListener('click', () => {

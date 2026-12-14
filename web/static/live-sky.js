@@ -481,7 +481,8 @@ export class LiveSkyLayer {
     const totalYawRad =
       ((this.calibration.yawOffsetDeg + this.calibration.fineYawTrimDeg) * Math.PI) / 180;
     const pitchRad = (this.calibration.pitchTrimDeg * Math.PI) / 180;
-    this.root.rotation.set(pitchRad, -totalYawRad, 0, 'YXZ');
+    // Positive +totalYawRad around +Y rotates landmark at true_az into the captured xr_az direction
+    this.root.rotation.set(pitchRad, totalYawRad, 0, 'YXZ');
   }
 
   setCalibration(yawOffsetDeg, meta = {}) {
