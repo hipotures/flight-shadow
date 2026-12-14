@@ -13,6 +13,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Optional benchmark correlation context scoped per HTTP request via Tokio task-local storage.
+#[derive(Debug, Clone)]
+pub struct BenchmarkContext {
+    pub run_id: String,
+    pub scenario: String,
+}
+
+tokio::task_local! {
+    static BENCHMARK_CTX: BenchmarkContext;
+}
+
+/// Run an async future with a validated benchmark correlation context attached to all
+/// ClickHouse queries executed inside that request task.
+pub async fn scope_benchmark_context<F, T>(ctx: BenchmarkContext, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    BENCHMARK_CTX.scope(ctx, fut).await
+}
+
+/// Read the active benchmark context for the current Tokio task, if any.
+pub fn current_benchmark_context() -> Option<BenchmarkContext> {
+    BENCHMARK_CTX.try_with(|c| c.clone()).ok()
+}
+
 /// Generate a collision-free, time-ordered identifier for HTTP requests and ClickHouse queries.
 pub fn next_id(prefix: &str) -> String {
     let ms = SystemTime::now()
@@ -53,15 +78,27 @@ impl QueryTag {
     }
 
     /// Encode this tag as a compact JSON string for ClickHouse `log_comment`.
+    /// Automatically attaches `benchmark_run` and `benchmark_scenario` when running inside
+    /// an HTTP request carrying validated `X-Benchmark-Run` / `X-Benchmark-Scenario` headers.
     pub fn to_log_comment(&self) -> String {
-        json!({
+        let mut obj = json!({
             "app": "flightshadow",
             "category": self.category,
             "request_id": self.request_id,
             "endpoint": self.endpoint,
             "detail": self.detail,
-        })
-        .to_string()
+        });
+        if let Some(bm) = current_benchmark_context()
+            && let Some(map) = obj.as_object_mut()
+        {
+            if !bm.run_id.is_empty() {
+                map.insert("benchmark_run".to_string(), json!(bm.run_id));
+            }
+            if !bm.scenario.is_empty() {
+                map.insert("benchmark_scenario".to_string(), json!(bm.scenario));
+            }
+        }
+        obj.to_string()
     }
 }
 

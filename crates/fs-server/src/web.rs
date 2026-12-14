@@ -2,8 +2,9 @@
 
 use crate::AppState;
 use anyhow::Result;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -11,7 +12,7 @@ use chrono::{DateTime, Utc};
 use fs_clickhouse::flow::{FlowQueryParams, FlowSourceMode};
 use fs_clickhouse::investigations::{CreateInvestigationInput, UpdateInvestigationInput};
 use fs_clickhouse::queries::{NearbyAirportMode, RegionalQueryParams};
-use fs_clickhouse::{QueryTag, next_id};
+use fs_clickhouse::{BenchmarkContext, QueryTag, next_id, scope_benchmark_context};
 use fs_core::flow::encode_fsf1;
 use fs_core::geo_layers::GeoLod;
 use fs_core::segmentation::{
@@ -28,6 +29,34 @@ use tower_http::services::{ServeDir, ServeFile};
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const HEADER_CH_QUERY_ID: HeaderName = HeaderName::from_static("x-clickhouse-query-id");
 const HEADER_SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
+const HEADER_BENCHMARK_RUN: HeaderName = HeaderName::from_static("x-benchmark-run");
+const HEADER_BENCHMARK_SCENARIO: HeaderName = HeaderName::from_static("x-benchmark-scenario");
+
+fn sanitize_benchmark_tag(raw: Option<&HeaderValue>) -> String {
+    let Some(val) = raw.and_then(|v| v.to_str().ok()) else {
+        return String::new();
+    };
+    let s = val.trim();
+    if s.is_empty() || s.len() > 64 {
+        return String::new();
+    }
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        s.to_string()
+    } else {
+        String::new()
+    }
+}
+
+async fn propagate_benchmark_headers(req: Request, next: Next) -> Response {
+    let run_id = sanitize_benchmark_tag(req.headers().get(&HEADER_BENCHMARK_RUN));
+    let scenario = sanitize_benchmark_tag(req.headers().get(&HEADER_BENCHMARK_SCENARIO));
+    if run_id.is_empty() && scenario.is_empty() {
+        return next.run(req).await;
+    }
+    scope_benchmark_context(BenchmarkContext { run_id, scenario }, next.run(req)).await
+}
 
 pub struct ApiError(StatusCode, String);
 
@@ -1068,6 +1097,7 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/geo/tile/{lod}/{tx}/{ty}", get(get_geo_tile))
         .route("/api/v1/flow", get(query_flow_json))
         .route("/api/v1/flow.bin", get(query_flow_bin))
+        .layer(middleware::from_fn(propagate_benchmark_headers))
         .layer(cors)
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             let headers = response.headers_mut();
