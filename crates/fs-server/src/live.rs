@@ -381,7 +381,7 @@ impl LiveAdsbProvider for AdsbLolProvider {
         "remote_api"
     }
     fn min_poll_interval_ms(&self) -> u64 {
-        2_500
+        5_000
     }
     fn license_note(&self) -> &'static str {
         "ADSB.lol public community API (ODbL / non-commercial observational use; rate-limited)"

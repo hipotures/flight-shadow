@@ -16,7 +16,7 @@ Milestone **M5** implements FlightShadow's **Live Sky & Georeferenced Mixed Real
   1. `simulated` (`SimulatedProvider`): deterministic kinematic fleet (14 aircraft) around any observer location covering climb, descent, cruise, ground traffic, geometric altitude, barometric-only altitude, missing airborne altitude, and `LIVE` / `PREDICTED` / `STALE` observation ages.
   2. `replay` (`RecordedReplayProvider`): deterministic recorded live-feed replay (optional JSON fixture via `FS_LIVE_REPLAY_PATH`, with built-in 20-frame fallback) preserving relative latency offsets for reproducible tests.
   3. `readsb` (`ReadsbProvider`): polls local LAN `readsb` / `tar1090` `aircraft.json` (`FS_READSB_URL`), 1.0 s minimum poll floor, timeout protection, and zero upstream credentials exposed to browsers.
-  4. `adsblol` (`AdsbLolProvider`): polls the free public community **ADSB.lol** v2 REST API (`https://api.adsb.lol/v2/point/{lat}/{lon}/{dist_nm}`, ODbL / non-commercial observational use), enforcing a 2.5 s minimum poll floor, HTTP 429 rate-limit detection, and exponential retry backoff (up to 30 s).
+  4. `adsblol` (`AdsbLolProvider`): polls the free public community **ADSB.lol** v2 REST API (`https://api.adsb.lol/v2/point/{lat}/{lon}/{dist_nm}`, ODbL / non-commercial observational use), enforcing a 5.0 s minimum poll floor, HTTP 429 rate-limit detection, and exponential retry backoff (up to 30 s).
 - **Single shared polling hub (`LiveSkyHub`):** All connected browsers share one deduplicated region polling loop; upstream credentials never leave the server.
 
 ### 1.2 Bounded In-Memory State Engine (`crates/fs-core/src/live.rs`)
