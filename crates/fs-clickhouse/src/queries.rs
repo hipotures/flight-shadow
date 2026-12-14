@@ -6,8 +6,8 @@ use crate::rows::{
     TrackPointRow,
 };
 use crate::schema::{
-    DDL_AIRCRAFT_METADATA, DDL_AIRPORTS, DDL_IMPORT_MANIFESTS, DDL_RUNWAYS, DDL_TRACK_POINTS,
-    ddl_create_database,
+    DDL_AIRCRAFT_METADATA, DDL_AIRPORTS, DDL_DAILY_COVERAGE_BY_SOURCE, DDL_IMPORT_MANIFESTS,
+    DDL_RUNWAYS, DDL_TRACK_POINTS, ddl_create_database,
 };
 use anyhow::{Context, Result};
 use clickhouse::Row;
@@ -73,6 +73,7 @@ impl ClickHouseStore {
             DDL_AIRPORTS,
             DDL_RUNWAYS,
             DDL_IMPORT_MANIFESTS,
+            DDL_DAILY_COVERAGE_BY_SOURCE,
         ] {
             self.client
                 .query(ddl)
@@ -135,7 +136,76 @@ impl ClickHouseStore {
             .execute()
             .await
             .context("delete aircraft_metadata for source_id")?;
+        self.client
+            .query("ALTER TABLE daily_coverage_by_source DELETE WHERE source_id = ? SETTINGS mutations_sync = 1")
+            .bind(source_id)
+            .execute()
+            .await
+            .context("delete daily_coverage_by_source for source_id")?;
         Ok(())
+    }
+
+    /// Rebuild exact per-UTC-day coverage summary rows in `daily_coverage_by_source`
+    /// for a single `source_id` directly from its committed `track_points` rows.
+    /// Safe for retries, forced reimports, and archives spanning UTC day boundaries.
+    pub async fn rebuild_daily_coverage_for_source(&self, source_id: u32) -> Result<()> {
+        let (client_del, _) = self.tagged_client(None, "coverage_rebuild_delete");
+        client_del
+            .query("ALTER TABLE daily_coverage_by_source DELETE WHERE source_id = ? SETTINGS mutations_sync = 1")
+            .bind(source_id)
+            .execute()
+            .await
+            .context("clear stale daily_coverage_by_source for source_id")?;
+
+        let (client_ins, _) = self.tagged_client(None, "coverage_rebuild_insert");
+        client_ins
+            .query(
+                "INSERT INTO daily_coverage_by_source \
+                 SELECT \
+                    toDate(observed_at, 'UTC') AS day_utc, \
+                    source_id, \
+                    count() AS point_count, \
+                    uniqExactState(aircraft_id) AS aircraft_state, \
+                    min(observed_at) AS min_observed_at, \
+                    max(observed_at) AS max_observed_at \
+                 FROM track_points \
+                 WHERE source_id = ? \
+                 GROUP BY day_utc, source_id",
+            )
+            .bind(source_id)
+            .execute()
+            .await
+            .context("insert daily_coverage_by_source for source_id")?;
+        Ok(())
+    }
+
+    /// Backfill `daily_coverage_by_source` for all ADS-B sources whose latest manifest status
+    /// is `'completed'`. Truncates stale summary rows first so the table stays 100% consistent.
+    pub async fn backfill_daily_coverage_all_completed(&self) -> Result<Vec<u32>> {
+        let (client, _) = self.tagged_client(None, "coverage_backfill_list");
+        let source_ids: Vec<u32> = client
+            .query(
+                "SELECT source_id \
+                 FROM import_manifests \
+                 WHERE source_kind = 'adsb_trace_archive' \
+                 GROUP BY source_id \
+                 HAVING argMax(status, (started_at, ifNull(completed_at, toDateTime64(0, 3, 'UTC')))) = 'completed' \
+                 ORDER BY source_id ASC",
+            )
+            .fetch_all::<u32>()
+            .await
+            .context("list completed ADS-B source_ids for coverage backfill")?;
+
+        self.client
+            .query("TRUNCATE TABLE IF EXISTS daily_coverage_by_source")
+            .execute()
+            .await
+            .context("truncate daily_coverage_by_source before backfill")?;
+
+        for &sid in &source_ids {
+            self.rebuild_daily_coverage_for_source(sid).await?;
+        }
+        Ok(source_ids)
     }
 
     /// Append a manifest status entry.
@@ -377,18 +447,25 @@ impl ClickHouseStore {
         let rows = client
             .query(
                 "SELECT \
-                    formatDateTime(toDate(observed_at, 'UTC'), '%Y-%m-%d') AS day_utc, \
-                    count() AS point_count, \
-                    uniqExact(aircraft_id) AS aircraft_count, \
-                    toInt64(toUnixTimestamp64Milli(min(observed_at))) AS min_observed_at_ms, \
-                    toInt64(toUnixTimestamp64Milli(max(observed_at))) AS max_observed_at_ms \
-                 FROM track_points \
+                    formatDateTime(day_utc, '%Y-%m-%d') AS day_utc, \
+                    sum(point_count) AS point_count, \
+                    uniqExactMerge(aircraft_state) AS aircraft_count, \
+                    toInt64(toUnixTimestamp64Milli(min(min_observed_at))) AS min_observed_at_ms, \
+                    toInt64(toUnixTimestamp64Milli(max(max_observed_at))) AS max_observed_at_ms \
+                 FROM daily_coverage_by_source \
+                 WHERE source_id IN ( \
+                     SELECT source_id \
+                     FROM import_manifests \
+                     WHERE source_kind = 'adsb_trace_archive' \
+                     GROUP BY source_id \
+                     HAVING argMax(status, (started_at, ifNull(completed_at, toDateTime64(0, 3, 'UTC')))) = 'completed' \
+                 ) \
                  GROUP BY day_utc \
                  ORDER BY day_utc ASC",
             )
             .fetch_all::<DayCoverageRow>()
             .await
-            .context("query daily availability")?;
+            .context("query daily availability from daily_coverage_by_source")?;
         Ok((rows, qid))
     }
 
@@ -638,4 +715,184 @@ fn fold_latin_query(input: &str) -> String {
         out.push(mapped);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClickHouseConfig;
+    use fs_core::readsb::TrackPoint;
+
+    fn sample_point(aircraft_id: &str, observed_at_ms: i64, source_id: u32) -> TrackPoint {
+        TrackPoint {
+            observed_at_ms,
+            aircraft_id: aircraft_id.to_string(),
+            latitude_e6: 50_077_700,
+            longitude_e6: 19_784_800,
+            h3_res4: 595_099_803_852_111_871,
+            h3_res5: 599_603_403_479_482_367,
+            baro_alt_ft: Some(5000),
+            geom_alt_ft: Some(5000),
+            on_ground: Some(false),
+            ground_speed_kt: Some(220.0),
+            track_deg: Some(90.0),
+            vertical_rate_fpm: Some(0),
+            flags: 0,
+            callsign: Some("TEST01".to_string()),
+            source_type: Some("adsb_icao".to_string()),
+            source_id,
+        }
+    }
+
+    fn manifest(import_id: &str, source_id: u32, status: &str, started_at: i64) -> ImportManifestRow {
+        ImportManifestRow {
+            import_id: import_id.to_string(),
+            source_id,
+            source_kind: "adsb_trace_archive".to_string(),
+            source_url: "test://fixture".to_string(),
+            checksum_sha256: "0000".to_string(),
+            parser_version: "test-v1".to_string(),
+            status: status.to_string(),
+            files_processed: 1,
+            points_parsed: 1,
+            points_accepted: 1,
+            points_rejected: 0,
+            points_duplicate: 0,
+            min_observed_at: None,
+            max_observed_at: None,
+            started_at,
+            completed_at: if status == "completed" { Some(started_at + 10) } else { None },
+            error_message: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn daily_coverage_lifecycle_handles_boundaries_overlaps_failures_reimports_and_deletes() {
+        let Ok(url) = std::env::var("CLICKHOUSE_TEST_URL").or_else(|_| std::env::var("CLICKHOUSE_URL")) else {
+            return; // Skip integration test when no ClickHouse URL is configured
+        };
+        let user = std::env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "flightshadow".to_string());
+        let password = std::env::var("CLICKHOUSE_PASSWORD").unwrap_or_default();
+        let test_db = format!("flightshadow_cov_test_{}", std::process::id());
+
+        let store = ClickHouseStore::new(ClickHouseConfig {
+            url: url.clone(),
+            database: test_db.clone(),
+            user: user.clone(),
+            password: password.clone(),
+        });
+        let admin = clickhouse::Client::default()
+            .with_url(&url)
+            .with_user(&user)
+            .with_password(&password);
+
+        admin
+            .query(&format!("DROP DATABASE IF EXISTS {test_db}"))
+            .execute()
+            .await
+            .unwrap();
+        store.ensure_schema().await.unwrap();
+
+        // 1. Source 101 spans UTC day boundary: 2026-12-12 23:59:59.000 & 2026-12-13 00:00:00.000
+        let t_d1_a = 1797119999000i64; // 2026-12-12 23:59:59 UTC
+        let t_d2_a = 1797120000000i64; // 2026-12-13 00:00:00 UTC
+        store
+            .insert_track_points_batch(&[
+                sample_point("aaa111", t_d1_a, 101),
+                sample_point("bbb222", t_d1_a - 1000, 101),
+                sample_point("aaa111", t_d2_a, 101),
+            ])
+            .await
+            .unwrap();
+        store.rebuild_daily_coverage_for_source(101).await.unwrap();
+        // Record running + completed with the exact same started_at (matching fs-ingest behavior)
+        store
+            .record_manifest(&manifest("imp-101", 101, "running", 1000))
+            .await
+            .unwrap();
+        store
+            .record_manifest(&manifest("imp-101", 101, "completed", 1000))
+            .await
+            .unwrap();
+
+        let days = store.get_daily_availability().await.unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].day_utc, "2026-12-12");
+        assert_eq!(days[0].point_count, 2);
+        assert_eq!(days[0].aircraft_count, 2);
+        assert_eq!(days[0].min_observed_at_ms, t_d1_a - 1000);
+        assert_eq!(days[0].max_observed_at_ms, t_d1_a);
+        assert_eq!(days[1].day_utc, "2026-12-13");
+        assert_eq!(days[1].point_count, 1);
+        assert_eq!(days[1].aircraft_count, 1);
+
+        // 2. Overlapping archive (Source 102) on 2026-12-12 sharing aircraft 'aaa111' + new 'ccc333'
+        store
+            .insert_track_points_batch(&[
+                sample_point("aaa111", t_d1_a - 500, 102),
+                sample_point("ccc333", t_d1_a - 2000, 102),
+            ])
+            .await
+            .unwrap();
+        store.rebuild_daily_coverage_for_source(102).await.unwrap();
+        store
+            .record_manifest(&manifest("imp-102", 102, "completed", 2000))
+            .await
+            .unwrap();
+
+        let days = store.get_daily_availability().await.unwrap();
+        assert_eq!(days[0].point_count, 4);
+        assert_eq!(days[0].aircraft_count, 3); // exact uniqExactMerge: aaa111, bbb222, ccc333!
+        assert_eq!(days[0].min_observed_at_ms, t_d1_a - 2000);
+
+        // 3. Failed / incomplete import (Source 103) must NEVER appear in availability
+        store
+            .insert_track_points_batch(&[sample_point("ddd444", t_d2_a + 86_400_000, 103)])
+            .await
+            .unwrap();
+        store
+            .record_manifest(&manifest("imp-103", 103, "failed", 3000))
+            .await
+            .unwrap();
+        let days = store.get_daily_availability().await.unwrap();
+        assert_eq!(days.len(), 2, "failed import must not appear in availability");
+
+        // 4. Forced reimport of Source 102 with different data replaces old summary cleanly
+        store.delete_source_data(102).await.unwrap();
+        store
+            .record_manifest(&manifest("imp-102", 102, "running", 4000))
+            .await
+            .unwrap();
+        // While running, Source 102 must be excluded!
+        let days_mid = store.get_daily_availability().await.unwrap();
+        assert_eq!(days_mid[0].point_count, 2);
+        assert_eq!(days_mid[0].aircraft_count, 2);
+
+        store
+            .insert_track_points_batch(&[sample_point("eee555", t_d1_a - 3000, 102)])
+            .await
+            .unwrap();
+        store.rebuild_daily_coverage_for_source(102).await.unwrap();
+        store
+            .record_manifest(&manifest("imp-102", 102, "completed", 4001))
+            .await
+            .unwrap();
+        let days_after = store.get_daily_availability().await.unwrap();
+        assert_eq!(days_after[0].point_count, 3);
+        assert_eq!(days_after[0].aircraft_count, 3); // aaa111, bbb222, eee555
+
+        // 5. Deleting Source 101 removes 2026-12-13 completely and updates 2026-12-12
+        store.delete_source_data(101).await.unwrap();
+        let days_del = store.get_daily_availability().await.unwrap();
+        assert_eq!(days_del.len(), 1);
+        assert_eq!(days_del[0].day_utc, "2026-12-12");
+        assert_eq!(days_del[0].point_count, 1);
+        assert_eq!(days_del[0].aircraft_count, 1);
+
+        admin
+            .query(&format!("DROP DATABASE IF EXISTS {test_db}"))
+            .execute()
+            .await
+            .unwrap();
+    }
 }

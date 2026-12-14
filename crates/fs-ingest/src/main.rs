@@ -66,6 +66,8 @@ enum Command {
         #[arg(required = true)]
         parts: Vec<PathBuf>,
     },
+    /// Backfill `daily_coverage_by_source` for all completed ADS-B imports without reimporting.
+    BackfillCoverage,
     /// Show storage statistics and available UTC dates.
     Stats,
 }
@@ -362,6 +364,9 @@ async fn main() -> Result<()> {
 
             match import_res {
                 Ok(()) => {
+                    info!("Updating daily_coverage_by_source for source_id={source_id}...");
+                    store.rebuild_daily_coverage_for_source(source_id).await?;
+
                     let completed_manifest = ImportManifestRow {
                         import_id: import_id.clone(),
                         source_id,
@@ -428,6 +433,19 @@ async fn main() -> Result<()> {
                     return Err(e);
                 }
             }
+        }
+        Command::BackfillCoverage => {
+            store.ensure_schema().await?;
+            let t0 = Instant::now();
+            let source_ids = store.backfill_daily_coverage_all_completed().await?;
+            let days = store.get_daily_availability().await?;
+            let summary = serde_json::json!({
+                "status": "backfilled",
+                "completed_source_ids": source_ids,
+                "elapsed_sec": t0.elapsed().as_secs_f64(),
+                "availability": days,
+            });
+            println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Command::Stats => {
             let ver = store.server_version().await?;

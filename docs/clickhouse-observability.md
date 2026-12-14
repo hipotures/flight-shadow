@@ -153,5 +153,43 @@ Recorded on `2026-12-14` over 3 warm runs per endpoint against `fs-server` (`127
 ### Key Scaling Takeaways for Multi-Month Archives
 
 1. **H3 + time pruning is highly effective**: Even on London Heathrow 24h (`867,413` returned points), ClickHouse reads only `1.29M` rows (`1.4%` of the 91.52M-row day) with `100%` mark cache hit ratio and `327 ms` engine time.
-2. **First scaling bottleneck identified**: `availability_days` (`GET /api/v1/availability`) currently performs a full scan of `track_points` (`91.52M` rows, `468 ms` for 1 day). Before importing weeks or months of data, replace or back this query with a daily summary materialized view or `import_manifests` aggregation.
+2. **First scaling bottleneck identified & resolved (Section 5)**: `availability_days` (`GET /api/v1/availability`) previously scanned all `91.52M` rows (`468 ms` for 1 day); it is now served from `daily_coverage_by_source` in `3 ms` p50 (`5` rows read).
 3. **Backend segmentation dominates non-DB time on 24h dense hubs**: On `EGLL 50 km 24h`, Rust segmentation (`106.7 ms`) accounts for ~20% of backend time while `FSB1` binary serialization takes only `23.3 ms` for `20.4 MiB`.
+
+---
+
+## 5. Availability Query Optimization (`daily_coverage_by_source`)
+
+### Architecture Evaluation
+
+Three candidate approaches were evaluated to eliminate the full scan of `track_points` on `GET /api/v1/availability`:
+
+1. **`import_manifests` alone (rejected)**: Cannot accurately split archives that cross UTC midnight (the `v2026.12.12` archive contains 7 boundary observations on `2026-12-13 00:00:00 UTC`) and cannot compute exact `uniqExact(aircraft_id)` across overlapping archives.
+2. **Live `MATERIALIZED VIEW` on `track_points` (rejected)**: Accumulates rows immediately during in-progress or failed imports and does not automatically retract aggregate states when `ALTER TABLE track_points DELETE WHERE source_id = ?` runs during retries or forced reimports.
+3. **Dedicated per-`(day_utc, source_id)` `AggregatingMergeTree` summary table (`daily_coverage_by_source`) (selected)**:
+   - Stores exact `SimpleAggregateFunction(sum, UInt64)` (`point_count`), exact `AggregateFunction(uniqExact, String)` (`aircraft_state`), and `min`/`max` timestamps per `(day_utc, source_id)`.
+   - Rebuilt atomically per `source_id` via `rebuild_daily_coverage_for_source(source_id)` in `fs-ingest` **after** all batches commit and **before** recording the `'completed'` manifest; cleared synchronously in `delete_source_data(source_id)`.
+   - Queried with `WHERE source_id IN (SELECT source_id FROM import_manifests WHERE source_kind = 'adsb_trace_archive' GROUP BY source_id HAVING argMax(status, (started_at, ifNull(completed_at, toDateTime64(0, 3, 'UTC')))) = 'completed')`, guaranteeing failed/in-progress imports never appear and `track_points` is never scanned on availability requests.
+   - Backfilled for the existing `2026-12-12` dataset in `0.44 s` via `fs-ingest backfill-coverage` without re-downloading or reimporting the archive (`1.00 MiB` on disk, `2` rows).
+
+### Before vs. After Benchmark (`availability_days`, 20 Warm Runs)
+
+| Metric | Baseline (`track_points` scan) | Optimized (`daily_coverage_by_source`) | Improvement |
+|---|---:|---:|---:|
+| ClickHouse p50 latency | 468 ms | **3 ms** | **156× faster** |
+| ClickHouse p95 / p99 latency | 483 ms | **7 ms / 7 ms** | **69× faster** |
+| Rows read | 91,522,055 | **5** (2 summary + 3 manifest) | **18.3M× fewer** |
+| Bytes read | 1.45 GiB | **622 B** | **2.5M× less** |
+| Avg CPU time | 1,808.6 ms | **4.34 ms** | **416× less** |
+| Peak memory | 17.44 MiB | **9.71 MiB** | **44% lower** |
+| Selected marks | 11,176 | **2** (`100%` mark cache hit) | **5,588× fewer** |
+| HTTP `/api/v1/availability` p50 | 471.3 ms | **6.0 ms** (p95 `9.46 ms`) | **78× faster** |
+
+Verified exact bit-for-bit response match on both `http://127.0.0.1:18080/api/v1/availability` and live HTTPS `https://flightshadow.homestack.app/api/v1/availability` (`HTTP/2 200`, `Server-Timing: db;dur=10.15, total;dur=10.17`).
+
+### Audit of Remaining Application Query Categories
+
+- **`tracks_regional_bin` / `tracks_regional_json`**: Properly pruned by `(h3_res4, toStartOfHour(observed_at), ...)` — reads `0.07%`–`1.4%` of `track_points`. No full scan.
+- **`segment_points`**: Properly pruned by `bloom_filter(0.01)` on `aircraft_id` + monthly partition — reads `1.3%` of `track_points` (`21 ms` p50). No full scan.
+- **`airport_runways` / `segment_aircraft_meta`**: Properly pruned by primary sort keys (`1–2` marks, `2 ms` p50).
+- **`airport_search` / `airport_detail`**: Scan the static 86,529-row `airports` table (`36 ms` / `5 ms` p50) because `airports` is ordered by `(id)` and performs diacritic-folded substring `LIKE`. Because `airports` does not grow with historical ADS-B archives, this is acceptable today and left unoptimized to avoid speculative schema changes.

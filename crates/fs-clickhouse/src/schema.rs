@@ -130,3 +130,21 @@ CREATE TABLE IF NOT EXISTS import_manifests (
 ENGINE = MergeTree()
 ORDER BY (import_id, started_at)
 "#;
+
+/// Compact per-(UTC day, source_id) aggregate-state coverage summary.
+/// Replaces full-table scans of `track_points` on `/api/v1/availability` while preserving
+/// exact observation counts, exact distinct aircraft counts across overlapping archives
+/// (`uniqExactState` / `uniqExactMerge`), exact min/max timestamps, and clean per-source
+/// deletion/reimport semantics.
+pub const DDL_DAILY_COVERAGE_BY_SOURCE: &str = r#"
+CREATE TABLE IF NOT EXISTS daily_coverage_by_source (
+    day_utc Date,
+    source_id UInt32,
+    point_count SimpleAggregateFunction(sum, UInt64),
+    aircraft_state AggregateFunction(uniqExact, String),
+    min_observed_at SimpleAggregateFunction(min, DateTime64(3, 'UTC')),
+    max_observed_at SimpleAggregateFunction(max, DateTime64(3, 'UTC'))
+)
+ENGINE = AggregatingMergeTree()
+ORDER BY (day_utc, source_id)
+"#;
