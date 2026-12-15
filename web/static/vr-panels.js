@@ -1065,7 +1065,7 @@ export class VrPanelRig {
               : ac.on_ground
                 ? 'On Ground'
                 : 'Unknown (airborne)';
-          const routeTxt = ac.route?.route_codes || (ac.callsign ? 'Looking up route…' : '—');
+          const routeTxt = ac.route ? ac.route.route_codes || 'Route: N/A' : ac.callsign ? 'Looking up route…' : '—';
           const typeTxt = ac.route?.aircraft_type_name
             ? `${ac.route.aircraft_type_name} (${ac.aircraft_type || ''})`
             : ac.aircraft_type || '—';
@@ -1729,8 +1729,12 @@ export class VrPanelRig {
 
   update() {
     if (!this.root.visible) return;
+    // Budget at most 1 Canvas2D panel redraw + GPU upload per XR frame to prevent Quest 3 stalls
     for (const p of Object.values(this.panels)) {
-      if (p.mesh.visible && p.dirty) p.redraw(this.hoverWidget);
+      if (p.mesh.visible && p.dirty) {
+        p.redraw(this.hoverWidget);
+        break;
+      }
     }
   }
 }

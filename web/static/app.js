@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.6';
-import { FlightShadowScene } from './scene.js?v=5.6';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.7';
+import { FlightShadowScene } from './scene.js?v=5.7';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.6';
-import { VrPanelRig } from './vr-panels.js?v=5.6';
+import { VrControllerManager } from './vr-controls.js?v=5.7';
+import { VrPanelRig } from './vr-panels.js?v=5.7';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1492,9 +1492,12 @@ async function boot() {
       },
       pickLiveAircraftByRay: (origin, dir) => {
         if (!liveSky || !liveSky.active) return null;
-        const rc = new window.THREE.Raycaster(origin, dir, 0.5, 500);
-        rc.camera = sceneEl.camera || camEl.getObject3D('camera') || null;
-        const hit = liveSky.pickWithRay(rc);
+        if (!livePickRaycaster) livePickRaycaster = new window.THREE.Raycaster();
+        livePickRaycaster.near = 0.5;
+        livePickRaycaster.far = 500;
+        livePickRaycaster.set(origin, dir);
+        livePickRaycaster.camera = camEl.getObject3D('camera') || sceneEl.camera || null;
+        const hit = liveSky.pickWithRay(livePickRaycaster);
         if (hit) {
           liveSky.selectAircraft(hit.icao);
           return hit;
@@ -1503,9 +1506,12 @@ async function boot() {
       },
       hoverLiveAircraftByRay: (origin, dir) => {
         if (!liveSky || !liveSky.active) return null;
-        const rc = new window.THREE.Raycaster(origin, dir, 0.5, 500);
-        rc.camera = sceneEl.camera || camEl.getObject3D('camera') || null;
-        return liveSky.pickWithRay(rc);
+        if (!livePickRaycaster) livePickRaycaster = new window.THREE.Raycaster();
+        livePickRaycaster.near = 0.5;
+        livePickRaycaster.far = 500;
+        livePickRaycaster.set(origin, dir);
+        livePickRaycaster.camera = camEl.getObject3D('camera') || sceneEl.camera || null;
+        return liveSky.pickWithRay(livePickRaycaster);
       },
       setHoveredLiveAircraft: (icao) => {
         if (liveSky) liveSky.setHoveredAircraft(icao);
@@ -1665,6 +1671,7 @@ async function boot() {
       vrActions
     );
 
+    let livePickRaycaster = null;
     let statsAccum = 0;
     liveSky = new LiveSkyLayer(sceneEl.object3D, {
       onSelectAircraft: (ac) => renderLiveInspector(ac),
@@ -1672,6 +1679,14 @@ async function boot() {
     });
 
     function renderLiveInspector(ac) {
+      if (vrPanels) {
+        vrPanels.markPanelDirty('info');
+      }
+      if (ac && vrControls && vrControls.flightCard && vrControls.flightCard.mesh.visible) {
+        vrControls.showFlightCard(ac, false);
+      }
+      // Avoid unnecessary desktop DOM layout mutations while inside an immersive WebXR session
+      if (vrControls && vrControls.inVr) return;
       const panel = $('live-inspector-panel');
       const body = $('live-inspector-body');
       if (!panel || !body) return;
@@ -1694,12 +1709,12 @@ async function boot() {
           ? formatVerticalRate(ac.vertical_rate_fpm, state.unitProfile)
           : '—';
       const distStr = formatDistance((ac.slant_range_m || 0) / 1000, state.unitProfile);
-      const routeStr = ac.route?.route_codes || (ac.callsign ? 'Looking up…' : '—');
+      const routeStr = ac.route ? ac.route.route_codes || 'N/A' : ac.callsign ? 'Looking up…' : '—';
       const typeStr = ac.route?.aircraft_type_name
         ? `${ac.route.aircraft_type_name} (${ac.aircraft_type || ''})`
         : ac.aircraft_type || '—';
       body.textContent = [
-        `Callsign : ${ac.callsign || '—'}  (${ac.icao_hex.toUpperCase()})`,
+        `Callsign : ${ac.callsign || '—'}  (${(ac.icao_hex || '').toUpperCase()})`,
         `Route    : ${routeStr}${ac.is_approaching ? '  [APPROACH]' : ''}`,
         `Aircraft : ${typeStr}  Reg: ${ac.registration || '—'}`,
         `Altitude : ${altStr}`,
@@ -1710,10 +1725,6 @@ async function boot() {
         `Provider : ${ac.provider_id}  Unc: ±${ac.estimated_ang_uncertainty_deg?.toFixed(2) ?? '—'}°`,
         `Note     : ${ac.uncertainty_note || 'Observational only'}`,
       ].join('\n');
-      if (vrPanels) {
-        vrPanels.markPanelDirty('info');
-        vrPanels.update();
-      }
     }
 
     function updateLiveSkyUiStatus(st) {
@@ -2200,9 +2211,21 @@ async function boot() {
     window.AFRAME.registerComponent('fs-tick', {
       tick: function (_time, dtMs) {
         if (!scene) return;
-        scene.tick(dtMs);
-        if (liveSky && liveSky.active) liveSky.tick(camEl.object3D.position);
-        if (vrControls) vrControls.tick(dtMs);
+        try {
+          scene.tick(dtMs);
+        } catch (err) {
+          console.error('[fs-tick scene]', err);
+        }
+        try {
+          if (liveSky && liveSky.active) liveSky.tick(camEl.object3D.position);
+        } catch (err) {
+          console.error('[fs-tick liveSky]', err);
+        }
+        try {
+          if (vrControls) vrControls.tick(dtMs);
+        } catch (err) {
+          console.error('[fs-tick vrControls]', err);
+        }
 
         if (state.playing && !state.staticMode && state.dataset) {
           const { startMs, endMs } = getWindowBoundsMs();

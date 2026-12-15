@@ -200,7 +200,11 @@ export class LiveSkyLayer {
     // Nearest major airport for "Approaching nearest airport" filter
     this.nearestAirport = null;
     this.routeCache = new Map();
-    this.renderedSkyPositions = []; // [{ icao, worldPos: THREE.Vector3 }]
+    this.routeInFlight = new Set();
+    this.renderedSkyPositions = []; // [{ icao, localPos: [x,y,z] }]
+    this._pickWp = new this.THREE.Vector3();
+    this._pickToTarget = new this.THREE.Vector3();
+    this._pickVisLabels = [];
 
     // Active aircraft state map: icao_hex -> { data, blendFromEnu, blendStartMs, trail: [] }
     this.aircraftMap = new Map();
@@ -439,14 +443,14 @@ export class LiveSkyLayer {
   }
 
   _updateCalloutSprite(sp, ac, freshness, isSelected) {
-    const label = ac.callsign || ac.icao_hex.toUpperCase();
+    const label = ac.callsign || (ac.icao_hex || 'UNKNOWN').toUpperCase();
     const altTxt =
-      ac.alt_m != null
+      ac.alt_m != null && Number.isFinite(ac.alt_m)
         ? `${formatAltitude(ac.alt_m / 0.3048)}${ac.alt_source === 'barometric_only' ? ' BARO' : ''}`
         : ac.on_ground
           ? 'GND'
           : 'ALT UNK';
-    const distTxt = formatDistance(ac.slant_range_m / 1000);
+    const distTxt = Number.isFinite(ac.slant_range_m) ? formatDistance(ac.slant_range_m / 1000) : '—';
     const badge =
       freshness === 'LIVE'
         ? 'LIVE'
@@ -515,23 +519,27 @@ export class LiveSkyLayer {
   }
 
   _updateSelectedCalloutSprite(sp, ac, freshness, isApproaching) {
-    const label = ac.callsign || ac.icao_hex.toUpperCase();
+    const label = ac.callsign || (ac.icao_hex || 'UNKNOWN').toUpperCase();
     const reg = ac.registration ? ` · ${ac.registration}` : '';
     const route = ac.callsign ? this.routeCache.get(ac.callsign) || null : null;
-    const routeTxt = route && route.route_codes ? route.route_codes : (ac.callsign ? 'Route: lookup…' : 'Route: —');
+    const routeTxt = route
+      ? route.route_codes || 'Route: N/A'
+      : ac.callsign
+        ? 'Route: lookup…'
+        : 'Route: —';
     const aptTag = isApproaching && this.nearestAirport ? ` [→ ${this.nearestAirport.code}]` : '';
     const typeName =
       route && route.aircraft_type_name
         ? `${route.aircraft_type_name}${ac.aircraft_type ? ` (${ac.aircraft_type})` : ''}`
         : ac.aircraft_type || 'Type unknown';
     const altTxt =
-      ac.alt_m != null
+      ac.alt_m != null && Number.isFinite(ac.alt_m)
         ? `${formatAltitude(ac.alt_m / 0.3048)}${ac.alt_source === 'barometric_only' ? ' BARO' : ''}`
         : ac.on_ground
           ? 'GND'
           : 'ALT UNK';
-    const spdTxt = ac.ground_speed_kt != null ? formatSpeed(ac.ground_speed_kt) : '—';
-    const distTxt = formatDistance(ac.slant_range_m / 1000);
+    const spdTxt = ac.ground_speed_kt != null && Number.isFinite(ac.ground_speed_kt) ? formatSpeed(ac.ground_speed_kt) : '—';
+    const distTxt = Number.isFinite(ac.slant_range_m) ? formatDistance(ac.slant_range_m / 1000) : '—';
     const badge =
       freshness === 'LIVE'
         ? 'LIVE'
@@ -1222,7 +1230,12 @@ export class LiveSkyLayer {
 
     // 1. Direct hit on any visible callout label sprite (requires raycaster.camera in Three.js)
     if (raycaster.camera) {
-      const visLabels = this.labelPool.filter((sp) => sp.visible && sp.userData.icao);
+      const visLabels = this._pickVisLabels;
+      visLabels.length = 0;
+      for (let i = 0; i < this.labelPool.length; i++) {
+        const sp = this.labelPool[i];
+        if (sp.visible && sp.userData.icao) visLabels.push(sp);
+      }
       if (this.selectedCalloutSprite && this.selectedCalloutSprite.visible && this.selectedCalloutSprite.userData.icao) {
         visLabels.push(this.selectedCalloutSprite);
       }
@@ -1257,8 +1270,8 @@ export class LiveSkyLayer {
     let bestIcao = null;
     let bestCos = cosThresh;
     let bestPt = null;
-    const wp = new this.THREE.Vector3();
-    const toTarget = new this.THREE.Vector3();
+    const wp = this._pickWp;
+    const toTarget = this._pickToTarget;
     for (const item of this.renderedSkyPositions) {
       wp.set(item.localPos[0], item.localPos[1], item.localPos[2]).applyMatrix4(this.root.matrixWorld);
       toTarget.copy(wp).sub(rayOrigin);
@@ -1284,25 +1297,28 @@ export class LiveSkyLayer {
   selectAircraft(icao) {
     this.selectedIcao = icao || null;
     const entry = icao ? this.aircraftMap.get(icao) : null;
-    if (entry && entry.data.callsign && !this.routeCache.has(entry.data.callsign)) {
-      const ac = entry.data;
-      const qs = new URLSearchParams({
-        callsign: ac.callsign,
-        aircraft_type: ac.aircraft_type || '',
-        lat: String(ac.measured_lat_deg || 0),
-        lon: String(ac.measured_lon_deg || 0),
-      });
-      fetch(`/api/v1/live/route?${qs.toString()}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((routeInfo) => {
-          if (routeInfo) {
-            this.routeCache.set(ac.callsign, routeInfo);
+    if (entry && entry.data.callsign) {
+      const cs = entry.data.callsign;
+      if (!this.routeCache.has(cs) && !this.routeInFlight.has(cs)) {
+        this.routeInFlight.add(cs);
+        const ac = entry.data;
+        const qs = new URLSearchParams({
+          callsign: cs,
+          aircraft_type: ac.aircraft_type || '',
+          lat: String(ac.measured_lat_deg || 0),
+          lon: String(ac.measured_lon_deg || 0),
+        });
+        fetch(`/api/v1/live/route?${qs.toString()}`)
+          .then((r) => (r.ok ? r.json() : { callsign: cs, route_codes: null, source: 'error' }))
+          .catch(() => ({ callsign: cs, route_codes: null, source: 'error' }))
+          .then((routeInfo) => {
+            this.routeInFlight.delete(cs);
+            this.routeCache.set(cs, routeInfo || { callsign: cs, route_codes: null, source: 'not_found' });
             if (this.selectedIcao === icao && this.callbacks.onSelectAircraft) {
               this.callbacks.onSelectAircraft(this.getSelectedAircraft());
             }
-          }
-        })
-        .catch(() => {});
+          });
+      }
     }
     if (this.callbacks.onSelectAircraft) {
       this.callbacks.onSelectAircraft(this.getSelectedAircraft());

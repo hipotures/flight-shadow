@@ -81,6 +81,8 @@ export class VrControllerManager {
     this.leftThumbLatched = false;
     this.lastLabelToggleMs = 0;
     this.rightThumbLatched = false;
+    this._lastLiveHoverMs = 0;
+    this._cachedLiveHover = { left: null, right: null };
 
     this._initLaserBeams();
     this._bindEvents();
@@ -242,7 +244,11 @@ export class VrControllerManager {
     const label = ac.callsign || (ac.icao_hex || '').toUpperCase();
     const reg = ac.registration ? ` · ${ac.registration}` : '';
     const route = ac.route || null;
-    const routeTxt = route && route.route_codes ? route.route_codes : (ac.callsign ? 'Route: lookup…' : 'Route: —');
+    const routeTxt = route
+      ? route.route_codes || 'Route: N/A'
+      : ac.callsign
+        ? 'Route: lookup…'
+        : 'Route: —';
     const typeTxt =
       route && route.aircraft_type_name
         ? `${route.aircraft_type_name}${ac.aircraft_type ? ` (${ac.aircraft_type})` : ''}`
@@ -715,6 +721,14 @@ export class VrControllerManager {
   }
 
   _onTriggerDown(hand) {
+    try {
+      this._onTriggerDownInner(hand);
+    } catch (err) {
+      console.error('[VR triggerdown]', err);
+    }
+  }
+
+  _onTriggerDownInner(hand) {
     if (hand === 'left') this.leftTrigger = true;
     else this.rightTrigger = true;
 
@@ -804,8 +818,8 @@ export class VrControllerManager {
           this._pulseHaptic(hand, 0.30, 30);
           const full = this.actions.getSelectedLiveAircraft && this.actions.getSelectedLiveAircraft();
           if (full) this.showFlightCard(full, true);
-          this.panelRig.markDirty();
-          this.panelRig.update();
+          // Only mark the info panel dirty (let tick() budget 1 panel redraw/frame so XR never stalls)
+          this.panelRig.markPanelDirty('info');
           return;
         }
         // Clicked empty sky in Live Sky mode -> close Flight Card & clear selection!
@@ -813,8 +827,7 @@ export class VrControllerManager {
           this.hideFlightCard();
           this.actions.clearSelection();
           this._pulseHaptic(hand, 0.14, 16);
-          this.panelRig.markDirty();
-          this.panelRig.update();
+          this.panelRig.markPanelDirty('info');
           return;
         }
         return;
@@ -1023,6 +1036,10 @@ export class VrControllerManager {
     }
 
     // Update BOTH laser beams independently so neither controller penetrates panels or airports
+    const nowHoverMs = performance.now();
+    const doLiveHoverScan = isLive && nowHoverMs - this._lastLiveHoverMs >= 50;
+    if (doLiveHoverScan) this._lastLiveHoverMs = nowHoverMs;
+
     for (const [hand, ray, pHit] of [
       ['right', rayR, panelHitR],
       ['left', rayL, panelHitL],
@@ -1042,9 +1059,13 @@ export class VrControllerManager {
       }
       if (pHit) {
         if (!hoverWidget && pHit.widget) hoverWidget = pHit.widget;
+        this._cachedLiveHover[hand] = null;
         this._updateBeamVisual(hand, ray, pHit.distance, true, 0xffffff, pHit.point);
       } else if (ray && isLive && this.actions.hoverLiveAircraftByRay) {
-        const lHit = this.actions.hoverLiveAircraftByRay(ray.origin, ray.dir);
+        if (doLiveHoverScan) {
+          this._cachedLiveHover[hand] = this.actions.hoverLiveAircraftByRay(ray.origin, ray.dir);
+        }
+        const lHit = this._cachedLiveHover[hand];
         if (lHit) {
           if (!hoveredLiveIcao) hoveredLiveIcao = lHit.icao;
           this._updateBeamVisual(hand, ray, Math.min(lHit.distance, 12.0), true, 0xfbbf24, null);

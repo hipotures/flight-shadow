@@ -1137,10 +1137,8 @@ impl LiveSkyHub {
             };
         }
 
-        // Query free public ADSB.lol routeset endpoint on-demand (single aircraft click)
-        let body = serde_json::json!({
-            "planes": [{ "callsign": cs, "lat": lat, "lng": lon }]
-        });
+        // Query free public hexdb.io ICAO route endpoint first (fast, reliable),
+        // then fall back to ADSB.lol routeset if hexdb has no record.
         let mut info = LiveRouteInfo {
             callsign: cs.clone(),
             origin_icao: None,
@@ -1148,21 +1146,16 @@ impl LiveSkyHub {
             route_codes: None,
             aircraft_type_code: aircraft_type.map(|s| s.to_string()),
             aircraft_type_name: type_name,
-            source: "adsblol_routeset".to_string(),
+            source: "not_found".to_string(),
         };
 
-        if let Ok(resp) = self
-            .route_http
-            .post("https://api.adsb.lol/api/0/routeset")
-            .json(&body)
-            .send()
-            .await
+        let hexdb_url = format!("https://hexdb.io/api/v1/route/icao/{cs}");
+        if let Ok(resp) = self.route_http.get(&hexdb_url).send().await
             && resp.status().is_success()
-            && let Ok(arr) = resp.json::<Vec<Value>>().await
-            && let Some(first) = arr.first()
-            && let Some(codes) = first.get("airport_codes").and_then(|v| v.as_str())
+            && let Ok(val) = resp.json::<Value>().await
+            && let Some(route_str) = val.get("route").and_then(|v| v.as_str())
         {
-            let parts: Vec<&str> = codes
+            let parts: Vec<&str> = route_str
                 .split('-')
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
@@ -1171,6 +1164,36 @@ impl LiveSkyHub {
                 info.origin_icao = Some(parts[0].to_string());
                 info.destination_icao = Some(parts[parts.len() - 1].to_string());
                 info.route_codes = Some(parts.join(" -> "));
+                info.source = "hexdb".to_string();
+            }
+        }
+
+        if info.route_codes.is_none() {
+            let body = serde_json::json!({
+                "planes": [{ "callsign": cs, "lat": lat, "lng": lon }]
+            });
+            if let Ok(resp) = self
+                .route_http
+                .post("https://api.adsb.lol/api/0/routeset")
+                .json(&body)
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(arr) = resp.json::<Vec<Value>>().await
+                && let Some(first) = arr.first()
+                && let Some(codes) = first.get("airport_codes").and_then(|v| v.as_str())
+            {
+                let parts: Vec<&str> = codes
+                    .split('-')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                    .collect();
+                if parts.len() >= 2 {
+                    info.origin_icao = Some(parts[0].to_string());
+                    info.destination_icao = Some(parts[parts.len() - 1].to_string());
+                    info.route_codes = Some(parts.join(" -> "));
+                    info.source = "adsblol_routeset".to_string();
+                }
             }
         }
 
