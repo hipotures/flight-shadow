@@ -11,8 +11,10 @@ import {
   SKY_DOME_RADIUS_M,
   classifyFreshness,
   computeYawOffsetDeg,
+  declutterAngularLabels,
   detectWebXrCapabilities,
   enuToAzElRange,
+  skyDomeRadiusForRange,
   enuToSkyDome,
   extrapolateEnu,
 } from '../web/static/live-sky.js';
@@ -109,6 +111,41 @@ import {
   };
   const vrOnly = await detectWebXrCapabilities(vrOnlyMock);
   assert.deepEqual(vrOnly, { webxr: true, immersiveVr: true, immersiveAr: false });
+}
+
+// 7. Monotonic radial depth ordering on the sky dome (closer aircraft always have smaller radius)
+{
+  const rNear = skyDomeRadiusForRange(2000);
+  const rMid = skyDomeRadiusForRange(25000);
+  const rFar = skyDomeRadiusForRange(120000);
+  assert(rNear >= 200 && rFar <= 248);
+  assert(rNear < rMid && rMid < rFar);
+}
+
+// 8. Angular label decluttering keeps only the closest label in an overlapping direction
+{
+  const candidates = [
+    { icao: 'near', azDeg: 90, elDeg: 15, priority: 3000, isHov: false },
+    { icao: 'far_same_dir', azDeg: 91.5, elDeg: 15.8, priority: 45000, isHov: false },
+    { icao: 'other_dir', azDeg: 180, elDeg: 20, priority: 60000, isHov: false },
+    { icao: 'hovered_far', azDeg: 91.0, elDeg: 15.2, priority: -1e9, isHov: true },
+  ].sort((a, b) => a.priority - b.priority);
+
+  // Without hover: near + other_dir kept, far_same_dir suppressed
+  const noHov = declutterAngularLabels(
+    candidates.filter((c) => !c.isHov),
+    [],
+    1.0,
+    18
+  );
+  assert.deepEqual(
+    noHov.map((c) => c.icao),
+    ['near', 'other_dir']
+  );
+
+  // With hovered aircraft in same cluster: hovered is always shown
+  const withHov = declutterAngularLabels(candidates, [], 1.0, 18);
+  assert(withHov.some((c) => c.icao === 'hovered_far'));
 }
 
 console.log('test_live_sky.mjs: ALL TESTS PASSED');

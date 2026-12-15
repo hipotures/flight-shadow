@@ -974,8 +974,8 @@ export class VrPanelRig {
         { id: 'ctrl:lift', atMin: vScale <= 0.51, atMax: vScale >= 5.99, hoverWidget: hov }
       );
 
-      // Row 7: Quality & Panel Anchoring quick row
-      drawText(c, 'QUALITY (72 HZ TARGET) & PANEL ANCHORING', 28, 612, { size: 16, color: '#94a3b8' });
+      // Row 7: Quality, Panel Anchoring, Units & VR Snapshot
+      drawText(c, 'QUALITY (72 HZ TARGET), PANEL ANCHORING & SNAPSHOT', 28, 612, { size: 16, color: '#94a3b8' });
       const qCur = this.actions.getQualityPreset();
       let qx = 28;
       for (const [qId, qLbl] of [
@@ -984,53 +984,69 @@ export class VrPanelRig {
         ['balanced', 'Bal'],
         ['performance', 'Perf'],
       ]) {
-        p.button(c, qx, 624, 96, 48, qLbl, () => this.actions.setQualityPreset(qId), {
+        p.button(c, qx, 624, 80, 48, qLbl, () => this.actions.setQualityPreset(qId), {
           active: qCur === qId,
           mono: true,
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         });
-        qx += 104;
+        qx += 86;
       }
 
       const anchorLbl = this.anchorMode === 'follow' ? 'Panels: Follow' : 'Panels: World';
-      p.button(c, 456, 624, 182, 48, anchorLbl, () => this.toggleAnchorMode(), {
+      p.button(c, 382, 624, 162, 48, anchorLbl, () => this.toggleAnchorMode(), {
         active: this.anchorMode === 'follow',
         mono: true,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
       p.button(
         c,
-        646,
+        552,
         624,
-        164,
+        142,
         48,
         this.panelsLocked ? 'Locked: ON' : 'Locked: OFF',
         () => this.togglePanelsLocked(),
         {
           active: this.panelsLocked,
           mono: true,
-          fontSize: 17,
+          fontSize: 16,
           hoverWidget: hov,
         }
       );
       const unitMeta = getProfileMeta(s.unitProfile);
-      p.button(c, 818, 624, 194, 48, `Units: ${unitMeta.label}`, () => this.actions.cycleUnitProfile(), {
+      p.button(c, 702, 624, 162, 48, `Units: ${unitMeta.label}`, () => this.actions.cycleUnitProfile(), {
         mono: true,
-        fontSize: 17,
+        fontSize: 16,
         hoverWidget: hov,
       });
+      p.button(
+        c,
+        872,
+        624,
+        140,
+        48,
+        'Snap PNG',
+        () => {
+          if (this.actions.captureVrSnapshot) this.actions.captureVrSnapshot();
+        },
+        {
+          mono: true,
+          fontSize: 16,
+          hoverWidget: hov,
+        }
+      );
 
       // Dedicated non-overlapping footer bar
       c.fillStyle = 'rgba(120, 152, 196, 0.24)';
       c.fillRect(28, 704, 984, 2);
       drawText(
         c,
-        'R-Grip + R-Stick: Scale   |   L-Stick Click: Labels   |   R-Stick Click: Clear   |   Hold A: Reset Layout',
+        'R-Grip+Stick: Scale  |  L-Click: Labels  |  R-Click: Clear  |  Hold B: Snap PNG  |  Hold A: Reset',
         520,
         744,
-        { size: 16, font: MONO, align: 'center', color: '#94a3b8' }
+        { size: 15, font: MONO, align: 'center', color: '#94a3b8' }
       );
     });
 

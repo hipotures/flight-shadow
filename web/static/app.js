@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.7';
-import { FlightShadowScene } from './scene.js?v=5.7';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.8';
+import { FlightShadowScene } from './scene.js?v=5.8';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.7';
-import { VrPanelRig } from './vr-panels.js?v=5.7';
+import { VrControllerManager } from './vr-controls.js?v=5.8';
+import { VrPanelRig } from './vr-panels.js?v=5.8';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1586,6 +1586,7 @@ async function boot() {
         return next === 'adsblol' ? 'ADSB.lol' : 'Simulated';
       },
       getSelectedLiveAircraft: () => (liveSky ? liveSky.getSelectedAircraft() : null),
+      captureVrSnapshot: async () => captureVrSnapshot(),
       cycleLiveProfile: () => {
         if (!observerProfiles.length) return;
         const curIdx = observerProfiles.findIndex((p) => p.id === liveSky?.activeProfile?.id);
@@ -1673,6 +1674,82 @@ async function boot() {
 
     let livePickRaycaster = null;
     let statsAccum = 0;
+
+    async function captureVrSnapshot() {
+      const THREE = window.THREE;
+      const renderer = sceneEl.renderer;
+      if (!renderer || !THREE) return { ok: false, error: 'renderer unavailable' };
+      const W = 1920;
+      const H = 1080;
+
+      // Clone the active viewing camera (left XR eye when presenting, or desktop camera)
+      const xrPresenting = Boolean(renderer.xr && renderer.xr.isPresenting);
+      const srcCam = xrPresenting
+        ? (renderer.xr.getCamera().cameras && renderer.xr.getCamera().cameras[0]) || renderer.xr.getCamera()
+        : camEl.getObject3D('camera') || sceneEl.camera;
+      if (!srcCam) return { ok: false, error: 'camera unavailable' };
+
+      const snapCam = new THREE.PerspectiveCamera(68, W / H, 0.05, 5000);
+      srcCam.updateMatrixWorld(true);
+      srcCam.matrixWorld.decompose(snapCam.position, snapCam.quaternion, snapCam.scale);
+      snapCam.updateMatrixWorld(true);
+      snapCam.updateProjectionMatrix();
+
+      const rt = new THREE.WebGLRenderTarget(W, H, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+      });
+
+      const prevTarget = renderer.getRenderTarget();
+      const prevXrEnabled = renderer.xr ? renderer.xr.enabled : false;
+      const prevToastVis = vrControls && vrControls.hudToast ? vrControls.hudToast.sprite.visible : false;
+      if (vrControls && vrControls.hudToast) vrControls.hudToast.sprite.visible = false;
+
+      const pixels = new Uint8Array(W * H * 4);
+      try {
+        if (renderer.xr) renderer.xr.enabled = false;
+        renderer.setRenderTarget(rt);
+        renderer.clear();
+        renderer.render(sceneEl.object3D, snapCam);
+        renderer.readRenderTargetPixels(rt, 0, 0, W, H, pixels);
+      } finally {
+        renderer.setRenderTarget(prevTarget);
+        if (renderer.xr) renderer.xr.enabled = prevXrEnabled;
+        if (vrControls && vrControls.hudToast) vrControls.hudToast.sprite.visible = prevToastVis;
+        rt.dispose();
+      }
+
+      // Flip Y into 2D canvas and encode PNG
+      const c2d = document.createElement('canvas');
+      c2d.width = W;
+      c2d.height = H;
+      const ctx2d = c2d.getContext('2d');
+      const imgData = ctx2d.createImageData(W, H);
+      const rowBytes = W * 4;
+      for (let y = 0; y < H; y++) {
+        const srcRow = (H - 1 - y) * rowBytes;
+        const dstRow = y * rowBytes;
+        imgData.data.set(pixels.subarray(srcRow, srcRow + rowBytes), dstRow);
+      }
+      ctx2d.putImageData(imgData, 0, 0);
+
+      const blob = await new Promise((resolve) => c2d.toBlob(resolve, 'image/png'));
+      if (!blob) return { ok: false, error: 'PNG encode failed' };
+
+      const apCode = state.airport ? state.airport.icao_code || state.airport.ident || 'vr' : 'vr';
+      const modeTag = state.appMode === 'live' ? `live-${apCode}` : `vr-${apCode}`;
+      const resp = await fetch(`/api/v1/captures?label=${encodeURIComponent(modeTag)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/png' },
+        body: blob,
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `HTTP ${resp.status}` };
+      }
+      return await resp.json();
+    }
     liveSky = new LiveSkyLayer(sceneEl.object3D, {
       onSelectAircraft: (ac) => renderLiveInspector(ac),
       onStatusChange: (st) => updateLiveSkyUiStatus(st),

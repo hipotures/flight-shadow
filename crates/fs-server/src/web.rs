@@ -2,7 +2,8 @@
 
 use crate::AppState;
 use anyhow::Result;
-use axum::extract::{Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -1463,6 +1464,67 @@ async fn import_observer_profiles(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct CaptureQuery {
+    label: Option<String>,
+}
+
+async fn post_vr_capture(
+    Query(q): Query<CaptureQuery>,
+    body: Bytes,
+) -> Response {
+    const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if body.len() < 8 || &body[..8] != PNG_MAGIC {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "expected valid PNG image body" })),
+        )
+            .into_response();
+    }
+    let dir_str = std::env::var("FS_CAPTURES_DIR")
+        .unwrap_or_else(|_| "/home/user/flightshadow-data/captures".to_string());
+    let dir = std::path::PathBuf::from(&dir_str);
+    if let Err(err) = tokio::fs::create_dir_all(&dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to create captures dir: {err}") })),
+        )
+            .into_response();
+    }
+    let safe_label: String = q
+        .label
+        .unwrap_or_else(|| "vr".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let tag = if safe_label.is_empty() {
+        "vr".to_string()
+    } else {
+        safe_label.to_lowercase()
+    };
+    let ts = Utc::now().format("%Y%m%d-%H%M%SZ");
+    let filename = format!("fs-{ts}-{tag}.png");
+    let full_path = dir.join(&filename);
+    if let Err(err) = tokio::fs::write(&full_path, &body).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to write capture: {err}") })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "filename": filename,
+            "path": full_path.to_string_lossy(),
+            "bytes": body.len(),
+        })),
+    )
+        .into_response()
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -1516,6 +1578,10 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/geo/tile/{lod}/{tx}/{ty}", get(get_geo_tile))
         .route("/api/v1/flow", get(query_flow_json))
         .route("/api/v1/flow.bin", get(query_flow_bin))
+        .route(
+            "/api/v1/captures",
+            post(post_vr_capture).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .route("/api/v1/live/status", get(get_live_status))
         .route("/api/v1/live/provider", post(post_live_provider))
         .route("/api/v1/live/snapshot", get(get_live_snapshot))

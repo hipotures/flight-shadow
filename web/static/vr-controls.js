@@ -67,6 +67,7 @@ export class VrControllerManager {
     this.draggingPanel = null;  // { hand, panel, dist, offsetWorld }
     this.activeHold = null;     // { hand, widget, elapsedMs, nextFireMs }
     this.aButtonHold = null;    // { elapsedMs, firedReset }
+    this.bButtonHold = null;    // { elapsedMs, firedSnap }
     this.grabState = null;      // 1-hand world grab
     this.twoGripState = null;   // 2-hand world scale
     this.twoTrigState = null;   // 2-hand time/exposure gesture
@@ -477,12 +478,19 @@ export class VrControllerManager {
           } else {
             this._showHudToast('No Approaching Aircraft', '#f59e0b');
           }
-          this.panelRig.markDirty();
-          this.panelRig.update();
+          this.panelRig.markPanelDirty('info');
+          this._pulseHaptic('right', 0.18, 20);
         } else {
-          this.actions.togglePlay();
+          // Short press B = Play/Pause; Hold B (>0.65s) = Capture VR Snapshot PNG -> Server
+          this.bButtonHold = { elapsedMs: 0, firedSnap: false };
         }
-        this._pulseHaptic('right', 0.18, 20);
+      });
+      this.rcEl.addEventListener('bbuttonup', () => {
+        if (this.bButtonHold && !this.bButtonHold.firedSnap) {
+          this.actions.togglePlay();
+          this._pulseHaptic('right', 0.18, 20);
+        }
+        this.bButtonHold = null;
       });
       // R-Thumbstick press: Clear Selection shortcut
       this.rcEl.addEventListener('thumbstickdown', () => {
@@ -951,13 +959,20 @@ export class VrControllerManager {
     const dtSec = Math.min(dtMs * 0.001, 0.1);
     const camObj = this.camEl.getObject3D('camera') || this.camEl.object3D;
 
-    // 0. Check Hold-A layout reset recovery
+    // 0. Check Hold-A layout reset recovery & Hold-B VR snapshot capture
     if (this.aButtonHold && !this.aButtonHold.firedReset) {
       this.aButtonHold.elapsedMs += dtMs;
       if (this.aButtonHold.elapsedMs >= A_HOLD_RESET_MS) {
         this.aButtonHold.firedReset = true;
         this.resetPanelLayout();
         this._pulseHaptic('right', 0.45, 65);
+      }
+    }
+    if (this.bButtonHold && !this.bButtonHold.firedSnap) {
+      this.bButtonHold.elapsedMs += dtMs;
+      if (this.bButtonHold.elapsedMs >= 650) {
+        this.bButtonHold.firedSnap = true;
+        this._triggerVrSnapshot();
       }
     }
 
@@ -1230,6 +1245,23 @@ export class VrControllerManager {
     }
 
     this.panelRig.update();
+  }
+
+  async _triggerVrSnapshot() {
+    if (!this.actions.captureVrSnapshot) return;
+    this._pulseHaptic('right', 0.35, 45);
+    this._showHudToast('Capturing VR PNG…', '#38bdf8', 1200);
+    try {
+      const res = await this.actions.captureVrSnapshot();
+      if (res && res.ok) {
+        this._showHudToast(`Saved: ${res.filename}`, '#34d399', 2600);
+        this._pulseHaptic('right', 0.25, 30);
+      } else {
+        this._showHudToast(`Snap failed: ${res?.error || 'err'}`, '#f59e0b', 2400);
+      }
+    } catch (err) {
+      this._showHudToast(`Snap err: ${String(err).slice(0, 20)}`, '#f59e0b', 2400);
+    }
   }
 
   _applyDeadzone(v) {

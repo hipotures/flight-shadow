@@ -42,6 +42,55 @@ export function enuToSkyDome(enu, radiusM = SKY_DOME_RADIUS_M) {
 }
 
 /**
+ * Monotonic log-mapped sky-dome radius (200 m .. 248 m) from true slant range.
+ * Closer aircraft sit physically closer in the WebGL depth buffer so hardware Z-testing
+ * naturally occludes distant markers behind closer ones without stereo discomfort.
+ */
+export function skyDomeRadiusForRange(slantRangeM) {
+  const km = Math.max(0.5, Math.min(200.0, (Number.isFinite(slantRangeM) ? slantRangeM : 50000) / 1000.0));
+  const t = Math.log10(km / 0.5) / Math.log10(200.0 / 0.5);
+  return 200.0 + t * 48.0;
+}
+
+/**
+ * Angular decluttering for sky-dome callout labels.
+ * Candidates must already be sorted in priority order (hovered first, then closest slant_range_m).
+ * Keeps a candidate only if its angular footprint does not overlap any already-accepted label
+ * (including `reservedBoxes`, e.g. the currently selected aircraft callout).
+ */
+export function declutterAngularLabels(candidates, reservedBoxes = [], markerScale = 1.0, maxLabels = 18) {
+  const minAzDeg = 7.6 * Math.max(0.7, markerScale);
+  const minElDeg = 3.0 * Math.max(0.7, markerScale);
+  const occupied = [...reservedBoxes];
+  const accepted = [];
+
+  for (const c of candidates) {
+    if (accepted.length >= maxLabels) break;
+    const az = c.azDeg;
+    const el = c.elDeg;
+    const cosEl = Math.max(0.18, Math.cos((el * Math.PI) / 180));
+    let overlaps = false;
+    if (!c.isHov) {
+      for (const box of occupied) {
+        let dAz = Math.abs(az - box.azDeg);
+        if (dAz > 180) dAz = 360 - dAz;
+        const dAzEff = dAz * cosEl;
+        const dEl = Math.abs(el - box.elDeg);
+        if (dAzEff < (box.halfW || minAzDeg) && dEl < (box.halfH || minElDeg)) {
+          overlaps = true;
+          break;
+        }
+      }
+    }
+    if (!overlaps) {
+      accepted.push(c);
+      occupied.push({ azDeg: az, elDeg: el, halfW: minAzDeg, halfH: minElDeg });
+    }
+  }
+  return accepted;
+}
+
+/**
  * Convert ENU [e, n, u] to { azimuthDeg, elevationDeg, slantRangeM, horizontalRangeM }.
  */
 export function enuToAzElRange(enu) {
@@ -276,47 +325,52 @@ export class LiveSkyLayer {
     }
     this.root.add(this.horizonGroup);
 
-    // 2. Batched GPU InstancedMesh for dark daylight-contrast backing halos
+    // 2. Batched GPU InstancedMesh for dark daylight-contrast backing halos (depth-occluded)
     const haloGeo = new THREE.RingGeometry(0.0, 1.35, 16);
     const haloMat = new THREE.MeshBasicMaterial({
       color: 0x020617,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.78,
+      alphaTest: 0.1,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      depthTest: true,
+      depthWrite: true,
     });
     this.haloMesh = new THREE.InstancedMesh(haloGeo, haloMat, MAX_LIVE_INSTANCES);
     this.haloMesh.count = 0;
     this.haloMesh.frustumCulled = false;
+    this.haloMesh.renderOrder = 4;
     this.root.add(this.haloMesh);
 
-    // 3. Batched GPU InstancedMesh for predicted aircraft reticles (hollow diamond/ring)
+    // 3. Batched GPU InstancedMesh for predicted aircraft reticles (hollow diamond/ring, depth-occluded)
     const reticleGeo = new THREE.RingGeometry(0.62, 1.05, 4);
     const reticleMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      transparent: true,
-      opacity: 0.95,
+      transparent: false,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      depthTest: true,
+      depthWrite: true,
     });
     this.reticleMesh = new THREE.InstancedMesh(reticleGeo, reticleMat, MAX_LIVE_INSTANCES);
     this.reticleMesh.count = 0;
     this.reticleMesh.frustumCulled = false;
+    this.reticleMesh.renderOrder = 5;
     this.reticleMesh.name = 'live-aircraft-reticles';
     this.root.add(this.reticleMesh);
 
-    // 4. Batched GPU InstancedMesh for last-measured anchor dots
+    // 4. Batched GPU InstancedMesh for last-measured anchor dots (depth-occluded)
     const dotGeo = new THREE.CircleGeometry(0.38, 12);
     const dotMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      transparent: true,
-      opacity: 0.9,
+      transparent: false,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      depthTest: true,
+      depthWrite: true,
     });
     this.measuredDotMesh = new THREE.InstancedMesh(dotGeo, dotMat, MAX_LIVE_INSTANCES);
     this.measuredDotMesh.count = 0;
     this.measuredDotMesh.frustumCulled = false;
+    this.measuredDotMesh.renderOrder = 4;
     this.root.add(this.measuredDotMesh);
 
     // 5. Batched GPU InstancedMesh for angular uncertainty rings
@@ -326,11 +380,13 @@ export class LiveSkyLayer {
       transparent: true,
       opacity: 0.55,
       side: THREE.DoubleSide,
+      depthTest: true,
       depthWrite: false,
     });
     this.uncertaintyMesh = new THREE.InstancedMesh(uncGeo, uncMat, MAX_LIVE_INSTANCES);
     this.uncertaintyMesh.count = 0;
     this.uncertaintyMesh.frustumCulled = false;
+    this.uncertaintyMesh.renderOrder = 3;
     this.root.add(this.uncertaintyMesh);
 
     // 6. Extrapolation leader vectors (last measured -> predicted)
@@ -1034,8 +1090,14 @@ export class LiveSkyLayer {
       ];
       entry.lastRenderedEnu = smoothEnu;
 
-      const [px, py, pz] = enuToSkyDome(smoothEnu, SKY_DOME_RADIUS_M);
-      const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, SKY_DOME_RADIUS_M + 0.5);
+      const slantM = Math.hypot(smoothEnu[0], smoothEnu[1], smoothEnu[2]);
+      const domeR = skyDomeRadiusForRange(slantM);
+      const radialScale = domeR / SKY_DOME_RADIUS_M;
+      const [px, py, pz] = enuToSkyDome(smoothEnu, domeR);
+      const [hx, hy, hz] = enuToSkyDome(smoothEnu, domeR + 0.14);
+      const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, domeR + 0.28);
+      const [ux, uy, uz] = enuToSkyDome(smoothEnu, domeR + 0.42);
+      const azEl = enuToAzEl(smoothEnu);
 
       // Orient billboards cleanly toward the observer at the sky dome center
       this._tmpPos.set(px, py, pz);
@@ -1044,7 +1106,7 @@ export class LiveSkyLayer {
 
       const isSel = icao === this.selectedIcao;
       const isHov = icao === this.hoveredIcao;
-      const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale;
+      const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale * radialScale;
 
       // Color by freshness, approach highlight & altitude state (daylight-legible)
       if (isSel) {
@@ -1060,24 +1122,27 @@ export class LiveSkyLayer {
       }
       this._tmpColor.multiplyScalar(brightness);
 
-      // Backing halo
+      // Predicted reticle (frontmost for this aircraft)
       this._tmpScale.set(baseSz, baseSz, 1);
       this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
-      this.haloMesh.setMatrixAt(idx, this._tmpMat);
-
-      // Predicted reticle
       this.reticleMesh.setMatrixAt(idx, this._tmpMat);
       this.reticleMesh.setColorAt(idx, this._tmpColor);
 
-      // Uncertainty ring (radius proportional to angular uncertainty in degrees)
+      // Backing halo (+0.14 m behind reticle so it never z-fights with its own reticle)
+      this._tmpPos.set(hx, hy, hz);
+      this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+      this.haloMesh.setMatrixAt(idx, this._tmpMat);
+
+      // Uncertainty ring (+0.42 m behind reticle)
       const angUncRad = ((ac.estimated_ang_uncertainty_deg || 0.5) * Math.PI) / 180;
-      const uncRadius = Math.max(baseSz * 1.15, Math.min(28, SKY_DOME_RADIUS_M * Math.tan(angUncRad)));
+      const uncRadius = Math.max(baseSz * 1.15, Math.min(28 * radialScale, domeR * Math.tan(angUncRad)));
+      this._tmpPos.set(ux, uy, uz);
       this._tmpScale.set(uncRadius, uncRadius, 1);
       this._tmpMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
       this.uncertaintyMesh.setMatrixAt(idx, this._tmpMat);
       this.uncertaintyMesh.setColorAt(idx, this._tmpColor);
 
-      // Measured anchor dot
+      // Measured anchor dot (+0.28 m behind reticle)
       this._tmpPos.set(mx, my, mz);
       this._tmpMat.lookAt(this._tmpPos, this._origin, this._tmpUp);
       this._tmpQuat.setFromRotationMatrix(this._tmpMat);
@@ -1130,6 +1195,9 @@ export class LiveSkyLayer {
           ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
           freshness: pred.freshness,
           pos: [px, py, pz],
+          radialScale,
+          azDeg: azEl.azimuthDeg,
+          elDeg: azEl.elevationDeg,
           isApproaching,
         };
       } else if (this.prefs.showLabels || isHov) {
@@ -1138,7 +1206,11 @@ export class LiveSkyLayer {
           ac: { ...ac, ageS: pred.ageS, predAgeS: pred.predAgeS },
           freshness: pred.freshness,
           pos: [px, py, pz],
-          priority: (isHov ? -1e8 : isApproaching ? -1e7 : 0) + (ac.slant_range_m || 1e6),
+          radialScale,
+          azDeg: azEl.azimuthDeg,
+          elDeg: azEl.elevationDeg,
+          // Hovered first, then strictly closest aircraft so overlapping directions show the nearest flight
+          priority: (isHov ? -1e9 : 0) + (slantM || 1e7),
           isSel: false,
           isHov,
         });
@@ -1171,6 +1243,7 @@ export class LiveSkyLayer {
     this.trailLines.geometry.attributes.color.needsUpdate = true;
 
     // Dedicated rich callout card for selected aircraft (visible even when Labels are OFF)
+    const reservedBoxes = [];
     if (selectedCandidate) {
       this._updateSelectedCalloutSprite(
         this.selectedCalloutSprite,
@@ -1178,31 +1251,41 @@ export class LiveSkyLayer {
         selectedCandidate.freshness,
         selectedCandidate.isApproaching,
       );
+      const rs = selectedCandidate.radialScale || 1.0;
       this.selectedCalloutSprite.userData.icao = selectedCandidate.icao;
       this.selectedCalloutSprite.position.set(
         selectedCandidate.pos[0],
-        selectedCandidate.pos[1] + 13.5 * markerScale,
+        selectedCandidate.pos[1] + 13.5 * markerScale * rs,
         selectedCandidate.pos[2],
       );
-      this.selectedCalloutSprite.scale.set(44 * markerScale, 14.5 * markerScale, 1);
+      this.selectedCalloutSprite.scale.set(44 * markerScale * rs, 14.5 * markerScale * rs, 1);
       this.selectedCalloutSprite.visible = true;
+      reservedBoxes.push({
+        azDeg: selectedCandidate.azDeg,
+        elDeg: selectedCandidate.elDeg,
+        halfW: 11.0 * Math.max(0.7, markerScale),
+        halfH: 4.5 * Math.max(0.7, markerScale),
+      });
     } else {
       this.selectedCalloutSprite.userData.icao = null;
       this.selectedCalloutSprite.visible = false;
     }
 
-    // Update uncluttered callout sprites (top 18 closest)
+    // Angularly decluttered callout sprites: when multiple aircraft share the same sky direction,
+    // show ONLY the closest aircraft's label (position markers stay visible & depth-occluded).
     labelCandidates.sort((a, b) => a.priority - b.priority);
     const maxLabels = Math.min(this.labelPool.length, 18);
+    const visibleCandidates = declutterAngularLabels(labelCandidates, reservedBoxes, markerScale, maxLabels);
     for (let i = 0; i < this.labelPool.length; i++) {
       const sp = this.labelPool[i];
-      if (i < maxLabels && i < labelCandidates.length) {
-        const c = labelCandidates[i];
+      if (i < visibleCandidates.length) {
+        const c = visibleCandidates[i];
+        const rs = c.radialScale || 1.0;
         this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel || c.isHov);
         sp.userData.icao = c.icao;
         const hovBoost = c.isHov ? 1.38 : 1.0;
-        sp.position.set(c.pos[0], c.pos[1] + (c.isHov ? 11.5 : 9.5) * markerScale, c.pos[2]);
-        sp.scale.set(28 * markerScale * hovBoost, 8.4 * markerScale * hovBoost, 1);
+        sp.position.set(c.pos[0], c.pos[1] + (c.isHov ? 11.5 : 9.5) * markerScale * rs, c.pos[2]);
+        sp.scale.set(28 * markerScale * rs * hovBoost, 8.4 * markerScale * rs * hovBoost, 1);
         sp.visible = true;
       } else {
         sp.userData.icao = null;
@@ -1211,7 +1294,7 @@ export class LiveSkyLayer {
     }
 
     this.lastGeomUpdateMs = performance.now() - tGeom;
-    this.drawCalls = 7 + Math.min(maxLabels, labelCandidates.length);
+    this.drawCalls = 7 + visibleCandidates.length;
   }
 
   setHoveredAircraft(icao) {
