@@ -768,6 +768,24 @@ export class LiveSkyLayer {
     }
   }
 
+  /**
+   * Auto-compensate a WebXR system recenter when XRReferenceSpaceEvent.transform
+   * provides the exact yaw rotation delta between old and new reference spaces.
+   */
+  compensateReferenceSpaceReset(deltaYawDeg) {
+    if (!Number.isFinite(deltaYawDeg)) {
+      this.flagReferenceSpaceReset();
+      return false;
+    }
+    this.calibration.yawOffsetDeg =
+      ((((this.calibration.yawOffsetDeg - deltaYawDeg) % 360) + 540) % 360) - 180;
+    this.calibration.needsRecalibration = false;
+    this.applyCalibrationTransform();
+    this._saveCalibration(false);
+    this._emitStatus();
+    return true;
+  }
+
   setObserverProfile(profile) {
     this.activeProfile = profile;
     if (profile && profile.id) {

@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, computeLandmarkErrorDeg, detectWebXrCapabilities } from './live-sky.js?v=5.20';
-import { FlightShadowScene } from './scene.js?v=5.20';
+import { LiveSkyLayer, computeLandmarkErrorDeg, detectWebXrCapabilities } from './live-sky.js?v=5.21';
+import { FlightShadowScene } from './scene.js?v=5.21';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.20';
-import { VrPanelRig } from './vr-panels.js?v=5.20';
+import { VrControllerManager } from './vr-controls.js?v=5.21';
+import { VrPanelRig } from './vr-panels.js?v=5.21';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -2006,10 +2006,25 @@ async function boot() {
 
         const refSpace = sceneEl.renderer?.xr?.getReferenceSpace?.();
         if (refSpace) {
-          refSpace.addEventListener('reset', () => {
-            liveSky.flagReferenceSpaceReset();
-            if (vrControls && typeof vrControls._showHudToast === 'function') {
-              vrControls._showHudToast('Quest Recentered — Trim Yaw (L-Stick)', '#fbbf24', 3200);
+          refSpace.addEventListener('reset', (ev) => {
+            const ori = ev && ev.transform && ev.transform.orientation;
+            if (ori && window.THREE) {
+              const q = new window.THREE.Quaternion(ori.x, ori.y, ori.z, ori.w);
+              const euler = new window.THREE.Euler().setFromQuaternion(q, 'YXZ');
+              const deltaYawDeg = (euler.y * 180) / Math.PI;
+              liveSky.compensateReferenceSpaceReset(deltaYawDeg);
+              if (vrControls && typeof vrControls._showHudToast === 'function') {
+                vrControls._showHudToast(
+                  `Recenter auto-fixed (${deltaYawDeg >= 0 ? '+' : ''}${deltaYawDeg.toFixed(1)}°)`,
+                  '#34d399',
+                  2400
+                );
+              }
+            } else {
+              liveSky.flagReferenceSpaceReset();
+              if (vrControls && typeof vrControls._showHudToast === 'function') {
+                vrControls._showHudToast('Quest Recentered — Trim Yaw (L-Stick)', '#fbbf24', 3200);
+              }
             }
           });
         }
