@@ -341,11 +341,14 @@ export class LiveSkyLayer {
     const haloMat = new THREE.MeshBasicMaterial({
       color: 0x020617,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.82,
       alphaTest: 0.1,
       side: THREE.DoubleSide,
       depthTest: true,
       depthWrite: true,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
     });
     this.haloMesh = new THREE.InstancedMesh(haloGeo, haloMat, MAX_LIVE_INSTANCES);
     this.haloMesh.count = 0;
@@ -1191,9 +1194,9 @@ export class LiveSkyLayer {
       const domeR = skyDomeRadiusForRange(slantM);
       const radialScale = domeR / SKY_DOME_RADIUS_M;
       const [px, py, pz] = enuToSkyDome(smoothEnu, domeR);
-      const [hx, hy, hz] = enuToSkyDome(smoothEnu, domeR + 0.14);
-      const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, domeR + 0.28);
-      const [ux, uy, uz] = enuToSkyDome(smoothEnu, domeR + 0.42);
+      const [hx, hy, hz] = enuToSkyDome(smoothEnu, domeR + 1.2);
+      const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, domeR + 2.4);
+      const [ux, uy, uz] = enuToSkyDome(smoothEnu, domeR + 3.6);
       const azEl = enuToAzElRange(smoothEnu);
 
       // Orient billboards cleanly toward the observer at the sky dome center
