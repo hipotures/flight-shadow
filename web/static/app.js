@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.16';
-import { FlightShadowScene } from './scene.js?v=5.16';
+import { LiveSkyLayer, computeLandmarkErrorDeg, detectWebXrCapabilities } from './live-sky.js?v=5.17';
+import { FlightShadowScene } from './scene.js?v=5.17';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.16';
-import { VrPanelRig } from './vr-panels.js?v=5.16';
+import { VrControllerManager } from './vr-controls.js?v=5.17';
+import { VrPanelRig } from './vr-panels.js?v=5.17';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1869,6 +1869,32 @@ async function boot() {
       }
     }
 
+    function updateSelectedLandmarkInfo(profile) {
+      const infoEl = $('live-lm-info');
+      const lmSel = $('live-landmark-select');
+      const togBtn = $('btn-live-toggle-landmark');
+      if (!profile || !lmSel) return;
+      const lms = profile.landmarks || [];
+      const lm = lms.find((l) => l.id === lmSel.value);
+      if (togBtn) {
+        togBtn.textContent = lm && lm.visible === false ? 'Show' : 'Hide';
+      }
+      if (!infoEl) return;
+      if (!lm) {
+        infoEl.textContent = '—';
+        return;
+      }
+      const cos0 = Math.cos((profile.lat_deg * Math.PI) / 180);
+      const dn = (lm.lat_deg - profile.lat_deg) * 111132.0;
+      const de = (lm.lon_deg - profile.lon_deg) * 111320.0 * cos0;
+      const distM = Math.hypot(de, dn);
+      const azDeg = ((Math.atan2(de, dn) * 180) / Math.PI + 360) % 360;
+      const errDeg = computeLandmarkErrorDeg(distM, 10.0);
+      const distStr = distM < 1000 ? `${Math.round(distM)} m` : formatDistance(distM / 1000, state.unitProfile);
+      const errStr = errDeg >= 1.0 ? ` (±${errDeg.toFixed(1)}°)` : '';
+      infoEl.textContent = `${lm.lat_deg.toFixed(5)}°, ${lm.lon_deg.toFixed(5)}° · ${distStr} · Az ${azDeg.toFixed(1)}°${errStr}`;
+    }
+
     function applyObserverProfile(profile) {
       if (!profile || !liveSky) return;
       try {
@@ -1895,11 +1921,7 @@ async function boot() {
             lmSel.appendChild(opt);
           }
         }
-        const togBtn = $('btn-live-toggle-landmark');
-        if (togBtn) {
-          const curLm = lms.find((l) => l.id === lmSel.value);
-          togBtn.textContent = curLm && curLm.visible === false ? 'Show' : 'Hide';
-        }
+        updateSelectedLandmarkInfo(profile);
       }
       liveSky.setObserverProfile(profile);
     }
@@ -2030,6 +2052,35 @@ async function boot() {
       $('btn-live-man-cancel').addEventListener('click', () => {
         $('live-manual-form').hidden = true;
       });
+      if ($('live-man-coords')) {
+        let manResolveTimer = null;
+        $('live-man-coords').addEventListener('input', () => {
+          const txt = ($('live-man-coords').value || '').trim();
+          if (manResolveTimer) clearTimeout(manResolveTimer);
+          manResolveTimer = setTimeout(async () => {
+            const plain = txt.match(/^\s*(-?\d+\.\d+)\s*[,;\s]\s*(-?\d+\.\d+)\s*$/);
+            if (plain) {
+              $('live-man-lat').value = plain[1];
+              $('live-man-lon').value = plain[2];
+              return;
+            }
+            if (txt.startsWith('http://') || txt.startsWith('https://')) {
+              try {
+                const r = await fetch('/api/v1/live/resolve-link', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ input: txt }),
+                });
+                const j = await r.json();
+                if (r.ok && j.ok) {
+                  $('live-man-lat').value = Number(j.lat_deg).toFixed(6);
+                  $('live-man-lon').value = Number(j.lon_deg).toFixed(6);
+                }
+              } catch (_) {}
+            }
+          }, 200);
+        });
+      }
       $('btn-live-man-save').addEventListener('click', async () => {
         const name = ($('live-man-name').value || '').trim() || 'Custom Observer';
         const lat = Number($('live-man-lat').value);
@@ -2306,11 +2357,7 @@ async function boot() {
         }
       });
       $('live-landmark-select')?.addEventListener('change', () => {
-        const prof = liveSky.activeProfile;
-        const lmId = $('live-landmark-select')?.value;
-        const lm = prof?.landmarks?.find((l) => l.id === lmId);
-        const togBtn = $('btn-live-toggle-landmark');
-        if (togBtn) togBtn.textContent = lm && lm.visible === false ? 'Show' : 'Hide';
+        updateSelectedLandmarkInfo(liveSky.activeProfile);
       });
       $('btn-live-toggle-landmark')?.addEventListener('click', async () => {
         const prof = liveSky.activeProfile;
