@@ -1662,6 +1662,173 @@ async fn post_vr_capture(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct ResolveLinkBody {
+    input: String,
+}
+
+fn parse_lat_lon_pair(s: &str) -> Option<(f64, f64)> {
+    // Try !3d<lat>!4d<lon> (Google Maps exact pin coordinates)
+    if let Some(i3) = s.find("!3d") {
+        let rest = &s[i3 + 3..];
+        if let Some(i4) = rest.find("!4d") {
+            let lat_s = &rest[..i4];
+            let lon_rest = &rest[i4 + 3..];
+            let lon_end = lon_rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .unwrap_or(lon_rest.len());
+            if let (Ok(lat), Ok(lon)) = (lat_s.parse::<f64>(), lon_rest[..lon_end].parse::<f64>())
+                && (-90.0..=90.0).contains(&lat)
+                && (-180.0..=180.0).contains(&lon)
+            {
+                return Some((lat, lon));
+            }
+        }
+    }
+    // Try /@<lat>,<lon>
+    if let Some(at) = s.find("/@") {
+        let rest = &s[at + 2..];
+        let mut parts = rest.split(',');
+        if let (Some(a), Some(b)) = (parts.next(), parts.next())
+            && let (Ok(lat), Ok(lon)) = (a.parse::<f64>(), b.parse::<f64>())
+            && (-90.0..=90.0).contains(&lat)
+            && (-180.0..=180.0).contains(&lon)
+        {
+            return Some((lat, lon));
+        }
+    }
+    // Try /search/<lat>,+<lon> or /place/<lat>,<lon> or ?q=<lat>,<lon> or plain "lat, lon"
+    let cleaned = s.replace("%2C", ",").replace("%2c", ",").replace('+', " ");
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c == '-' || c.is_ascii_digit() {
+            let start = i;
+            let mut j = i + 1;
+            while j < bytes.len() && ((bytes[j] as char).is_ascii_digit() || bytes[j] == b'.') {
+                j += 1;
+            }
+            let lat_str = &cleaned[start..j];
+            if lat_str.contains('.') {
+                let mut k = j;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b',' | b';') {
+                    k += 1;
+                }
+                if k > j && k < bytes.len() {
+                    let c2 = bytes[k] as char;
+                    if c2 == '-' || c2.is_ascii_digit() {
+                        let lon_start = k;
+                        let mut m = k + 1;
+                        while m < bytes.len() && ((bytes[m] as char).is_ascii_digit() || bytes[m] == b'.') {
+                            m += 1;
+                        }
+                        let lon_str = &cleaned[lon_start..m];
+                        if lon_str.contains('.')
+                            && let (Ok(lat), Ok(lon)) = (lat_str.parse::<f64>(), lon_str.parse::<f64>())
+                            && (-90.0..=90.0).contains(&lat)
+                            && (-180.0..=180.0).contains(&lon)
+                        {
+                            return Some((lat, lon));
+                        }
+                    }
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn is_allowed_map_url(url_str: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url_str) else {
+        return false;
+    };
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "maps.app.goo.gl"
+            | "goo.gl"
+            | "maps.google.com"
+            | "www.google.com"
+            | "google.com"
+            | "www.openstreetmap.org"
+            | "openstreetmap.org"
+            | "osm.org"
+    ) || h.ends_with(".google.com")
+}
+
+async fn post_resolve_map_link(Json(body): Json<ResolveLinkBody>) -> Response {
+    let raw = body.input.trim();
+    if let Some((lat, lon)) = parse_lat_lon_pair(raw) {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "lat_deg": lat, "lon_deg": lon, "resolved_url": raw })),
+        )
+            .into_response();
+    }
+
+    if !is_allowed_map_url(raw) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Unsupported URL or coordinates format. Paste lat, lon or a Google Maps / OpenStreetMap link." })),
+        )
+            .into_response();
+    }
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .user_agent("FlightShadow/0.1 (Landmark Resolver)")
+        .build()
+        .unwrap_or_default();
+
+    let mut cur_url = raw.to_string();
+    for _ in 0..4 {
+        let Ok(resp) = client.head(&cur_url).send().await else {
+            break;
+        };
+        if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+            let next_url = if loc.starts_with("http://") || loc.starts_with("https://") {
+                loc.to_string()
+            } else if let Ok(base) = reqwest::Url::parse(&cur_url)
+                && let Ok(joined) = base.join(loc)
+            {
+                joined.to_string()
+            } else {
+                break;
+            };
+            if let Some((lat, lon)) = parse_lat_lon_pair(&next_url) {
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "ok": true, "lat_deg": lat, "lon_deg": lon, "resolved_url": next_url })),
+                )
+                    .into_response();
+            }
+            if !is_allowed_map_url(&next_url) {
+                break;
+            }
+            cur_url = next_url;
+        } else {
+            break;
+        }
+    }
+
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({ "error": "Could not extract coordinates from that map link." })),
+    )
+        .into_response()
+}
+
 pub async fn router(app: AppState) -> Result<Router> {
     let application = Application::configure()
         .with_routing(|routing, _| {
@@ -1726,6 +1893,7 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/live/snapshot", get(get_live_snapshot))
         .route("/api/v1/live/stream", get(get_live_stream))
         .route("/api/v1/live/route", get(get_live_route))
+        .route("/api/v1/live/resolve-link", post(post_resolve_map_link))
         .route("/api/v1/live/calibrate", post(post_live_calibrate))
         .route(
             "/api/v1/observer-profiles",

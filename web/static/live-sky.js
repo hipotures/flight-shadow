@@ -53,6 +53,15 @@ export function skyDomeRadiusForRange(slantRangeM) {
 }
 
 /**
+ * Estimate angular parallax uncertainty (degrees) for a calibration landmark at horizontal
+ * distance `horizDistM` assuming `posUncertaintyM` (default 10 m) observer GPS/standing offset.
+ */
+export function computeLandmarkErrorDeg(horizDistM, posUncertaintyM = 10.0) {
+  if (!Number.isFinite(horizDistM) || horizDistM <= 0.5) return 90.0;
+  return (Math.atan2(posUncertaintyM, horizDistM) * 180.0) / Math.PI;
+}
+
+/**
  * Angular decluttering for sky-dome callout labels.
  * Candidates must already be sorted in priority order (hovered first, then closest slant_range_m).
  * Keeps a candidate only if its angular footprint does not overlap any already-accepted label
@@ -848,20 +857,52 @@ export class LiveSkyLayer {
       const dn = (lm.lat_deg - obsLat) * 111132.0;
       const de = (lm.lon_deg - obsLon) * 111320.0 * cosLat;
       const du = (lm.elevation_m || 0) - obsAlt;
+      const horizDistM = Math.hypot(de, dn);
+      const errDeg = computeLandmarkErrorDeg(horizDistM, 10.0);
       const [x, y, z] = enuToSkyDome([de, dn, du], SKY_DOME_RADIUS_M - 3);
 
-      const sp = this._makeTextSprite(`▲ ${lm.name}`, '#fbbf24', 28, true);
+      const errSuffix = errDeg >= 1.0 ? ` (±${errDeg.toFixed(1)}°)` : '';
+      const sp = this._makeTextSprite(`▲ ${lm.name}${errSuffix}`, '#fbbf24', 28, true);
       const h = 11;
       sp.position.set(x, Math.max(y, 4) + 7, z);
       sp.scale.set(h * (sp.userData.aspect || 2.5), h, 1);
       this.landmarkGroup.add(sp);
 
+      const pinTopY = Math.max(y, 4) + 3;
       const pinGeo = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(x, 0, z),
-        new THREE.Vector3(x, Math.max(y, 4) + 3, z),
+        new THREE.Vector3(x, pinTopY, z),
       ]);
       const pinMat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 });
       this.landmarkGroup.add(new THREE.Line(pinGeo, pinMat));
+
+      // Show < and > angular parallax error brackets ONLY when error >= 1.0 deg
+      if (errDeg >= 1.0) {
+        const clampedErrRad = (Math.min(30.0, errDeg) * Math.PI) / 180.0;
+        const baseAzRad = Math.atan2(de, dn);
+        const rBracket = SKY_DOME_RADIUS_M - 3;
+        const bracketY = Math.max(y, 4) + 1.5;
+
+        for (const [sign, glyph] of [
+          [-1, '<'],
+          [1, '>'],
+        ]) {
+          const az = baseAzRad + sign * clampedErrRad;
+          const bx = Math.sin(az) * rBracket;
+          const bz = -Math.cos(az) * rBracket;
+          const bSp = this._makeTextSprite(glyph, '#f59e0b', 32, true);
+          bSp.position.set(bx, bracketY, bz);
+          bSp.scale.set(7.5, 7.5, 1);
+          this.landmarkGroup.add(bSp);
+
+          const tickGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(bx, 0, bz),
+            new THREE.Vector3(bx, bracketY - 2.0, bz),
+          ]);
+          const tickMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.55 });
+          this.landmarkGroup.add(new THREE.Line(tickGeo, tickMat));
+        }
+      }
     }
   }
 

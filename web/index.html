@@ -123,9 +123,29 @@
           <section class="fs-section">
             <div class="fs-label-row">
               <label class="fs-label" for="live-landmark-select">True-North Calibration</label>
-              <span class="fs-mono fs-meta-line" id="live-cal-badge">Uncalibrated</span>
+              <div class="fs-btn-row" style="gap:4px;">
+                <button id="btn-live-add-landmark" class="tm-btn tm-btn--sm" title="Add custom calibration landmark">+Landmark</button>
+                <button id="btn-live-del-landmark" class="tm-btn tm-btn--sm" title="Remove selected landmark">×</button>
+              </div>
             </div>
+            <div class="fs-meta-line fs-mono" id="live-cal-badge" style="margin-bottom:3px;">Uncalibrated</div>
             <select id="live-landmark-select" class="tm-select fs-select"></select>
+            <div id="live-landmark-form" class="fs-manual-form" hidden>
+              <input id="live-lm-name" class="tm-input fs-input" type="text" placeholder="Name (e.g. Kopiec / Komin / Maszt)" maxlength="64">
+              <input id="live-lm-coords" class="tm-input fs-input" type="text" placeholder="Paste maps.app.goo.gl link or lat, lon">
+              <div id="live-lm-resolve-msg" class="fs-meta-line fs-mono" hidden></div>
+              <div class="fs-grid-2">
+                <input id="live-lm-lat" class="tm-input fs-input" type="number" step="0.00001" placeholder="Lat °">
+                <input id="live-lm-lon" class="tm-input fs-input" type="number" step="0.00001" placeholder="Lon °">
+              </div>
+              <div class="fs-grid-2">
+                <input id="live-lm-elev" class="tm-input fs-input" type="number" step="1" placeholder="Elev (m, opt)" value="250">
+                <div class="fs-btn-row">
+                  <button id="btn-live-lm-save" class="tm-btn tm-btn--sm tm-btn--primary">Save</button>
+                  <button id="btn-live-lm-cancel" class="tm-btn tm-btn--sm">Cancel</button>
+                </div>
+              </div>
+            </div>
             <div class="fs-btn-row" style="margin-top:4px;">
               <button id="btn-live-calibrate" class="tm-btn tm-btn--sm tm-btn--primary">Capture Sightline</button>
               <button id="btn-live-yaw-minus" class="tm-btn tm-btn--sm">-0.5°</button>
@@ -518,6 +538,6 @@
     <button id="btn-floating-ar" class="tm-btn tm-btn--primary fs-floating-ar" hidden>ENTER AR (MR)</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=5.9"></script>
+  <script type="module" src="/static/app.js?v=5.10"></script>
 </body>
 </html>

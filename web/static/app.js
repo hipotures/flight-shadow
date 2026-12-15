@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.9';
-import { FlightShadowScene } from './scene.js?v=5.9';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.10';
+import { FlightShadowScene } from './scene.js?v=5.10';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.9';
-import { VrPanelRig } from './vr-panels.js?v=5.9';
+import { VrControllerManager } from './vr-controls.js?v=5.10';
+import { VrPanelRig } from './vr-panels.js?v=5.10';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -2188,6 +2188,130 @@ async function boot() {
             landmarkName: lm.name,
             estimatedAccuracyDeg: cal.estimated_accuracy_deg,
           });
+        }
+      });
+    }
+    if ($('btn-live-add-landmark') && $('live-landmark-form')) {
+      const lmForm = $('live-landmark-form');
+      const lmCoords = $('live-lm-coords');
+      const lmMsg = $('live-lm-resolve-msg');
+      const lmLat = $('live-lm-lat');
+      const lmLon = $('live-lm-lon');
+      let resolveTimer = null;
+
+      async function resolveLandmarkInput(val) {
+        const txt = (val || '').trim();
+        if (!txt) return;
+        // Fast local match for plain "lat, lon"
+        const plain = txt.match(/^\s*(-?\d+\.\d+)\s*[,;\s]\s*(-?\d+\.\d+)\s*$/);
+        if (plain) {
+          lmLat.value = plain[1];
+          lmLon.value = plain[2];
+          if (lmMsg) {
+            lmMsg.hidden = false;
+            lmMsg.textContent = `Parsed: ${plain[1]}, ${plain[2]}`;
+          }
+          return;
+        }
+        if (txt.startsWith('http://') || txt.startsWith('https://')) {
+          if (lmMsg) {
+            lmMsg.hidden = false;
+            lmMsg.textContent = 'Resolving map link…';
+          }
+          try {
+            const r = await fetch('/api/v1/live/resolve-link', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ input: txt }),
+            });
+            const j = await r.json();
+            if (r.ok && j.ok) {
+              lmLat.value = Number(j.lat_deg).toFixed(6);
+              lmLon.value = Number(j.lon_deg).toFixed(6);
+              if (lmMsg) lmMsg.textContent = `Resolved: ${lmLat.value}, ${lmLon.value}`;
+            } else if (lmMsg) {
+              lmMsg.textContent = j.error || 'Could not parse link';
+            }
+          } catch (err) {
+            if (lmMsg) lmMsg.textContent = `Resolve failed: ${err.message}`;
+          }
+        }
+      }
+
+      $('btn-live-add-landmark').addEventListener('click', () => {
+        lmForm.hidden = !lmForm.hidden;
+        if (!lmForm.hidden && liveSky.activeProfile) {
+          if (lmMsg) lmMsg.hidden = true;
+          if ($('live-lm-elev') && !$('live-lm-elev').value) {
+            $('live-lm-elev').value = String(Math.round(liveSky.activeProfile.elevation_m || 250));
+          }
+          lmCoords?.focus();
+        }
+      });
+      $('btn-live-lm-cancel')?.addEventListener('click', () => {
+        lmForm.hidden = true;
+      });
+      lmCoords?.addEventListener('input', () => {
+        if (resolveTimer) clearTimeout(resolveTimer);
+        resolveTimer = setTimeout(() => resolveLandmarkInput(lmCoords.value), 200);
+      });
+      $('btn-live-lm-save')?.addEventListener('click', async () => {
+        const prof = liveSky.activeProfile;
+        if (!prof) return;
+        if ((!lmLat.value || !lmLon.value) && lmCoords?.value) {
+          await resolveLandmarkInput(lmCoords.value);
+        }
+        const lat = Number(lmLat.value);
+        const lon = Number(lmLon.value);
+        const name = ($('live-lm-name')?.value || '').trim() || `Point (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+        const elev = Number($('live-lm-elev')?.value || prof.elevation_m || 0);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+          alert('Paste a Google Maps link or enter valid latitude (-90..90) and longitude (-180..180).');
+          return;
+        }
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'lm';
+        const newLm = {
+          id: `lm-${slug}-${Date.now().toString(36).slice(-4)}`,
+          name,
+          lat_deg: lat,
+          lon_deg: lon,
+          elevation_m: Number.isFinite(elev) ? elev : 0,
+        };
+        const updated = {
+          ...prof,
+          landmarks: [...(prof.landmarks || []), newLm],
+        };
+        const r = await fetch('/api/v1/observer-profiles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updated),
+        });
+        if (r.ok) {
+          lmForm.hidden = true;
+          if ($('live-lm-name')) $('live-lm-name').value = '';
+          if (lmCoords) lmCoords.value = '';
+          lmLat.value = '';
+          lmLon.value = '';
+          await loadObserverProfiles(prof.id);
+          if ($('live-landmark-select')) $('live-landmark-select').value = newLm.id;
+        } else {
+          alert(`Failed to save landmark: ${await r.text()}`);
+        }
+      });
+      $('btn-live-del-landmark')?.addEventListener('click', async () => {
+        const prof = liveSky.activeProfile;
+        const lmId = $('live-landmark-select')?.value;
+        if (!prof || !lmId) return;
+        const nextLms = (prof.landmarks || []).filter((l) => l.id !== lmId);
+        if (nextLms.length === (prof.landmarks || []).length) return;
+        const updated = { ...prof, landmarks: nextLms };
+        const r = await fetch('/api/v1/observer-profiles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updated),
+        });
+        if (r.ok) {
+          await loadObserverProfiles(prof.id);
         }
       });
     }

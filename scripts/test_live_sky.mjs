@@ -10,6 +10,7 @@ import {
   DEFAULT_FRESHNESS,
   SKY_DOME_RADIUS_M,
   classifyFreshness,
+  computeLandmarkErrorDeg,
   computeYawOffsetDeg,
   declutterAngularLabels,
   detectWebXrCapabilities,
@@ -146,6 +147,14 @@ import {
   // With hovered aircraft in same cluster: hovered is always shown
   const withHov = declutterAngularLabels(candidates, [], 1.0, 18);
   assert(withHov.some((c) => c.icao === 'hovered_far'));
+}
+
+// 9. Landmark parallax error angle (>= 1 deg for close landmarks, < 1 deg for distant ones)
+{
+  const err100m = computeLandmarkErrorDeg(100, 10);
+  const err3km = computeLandmarkErrorDeg(3000, 10);
+  assert(err100m > 5.0 && err100m < 6.5);
+  assert(err3km < 0.25);
 }
 
 console.log('test_live_sky.mjs: ALL TESTS PASSED');
