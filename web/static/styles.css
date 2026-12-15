@@ -200,6 +200,11 @@ a-scene {
   flex-wrap: wrap;
 }
 
+.fs-btn-row--nowrap {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
 .fs-input,
 .fs-select {
   width: 100%;
