@@ -144,7 +144,53 @@ a-scene {
 .fs-grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 6px;
+}
+
+.fs-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 4px;
+}
+
+.fs-grid-lm-actions {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 38px;
+  gap: 4px;
+}
+
+.fs-grid-cal {
+  display: grid;
+  grid-template-columns: 1.75fr 1fr 1fr 0.9fr;
+  gap: 4px;
+}
+
+.fs-check-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+
+.fs-check-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fs-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px;
+  border: 1px solid rgba(120, 152, 196, 0.3);
+  background: rgba(8, 12, 20, 0.65);
+}
+
+.fs-nowrap {
+  white-space: nowrap;
 }
 
 .fs-quick-btns,
@@ -160,6 +206,11 @@ a-scene {
   min-height: 28px;
   font-size: 0.78rem;
   padding: 3px 8px;
+}
+
+.fs-select {
+  padding-right: 24px;
+  text-overflow: ellipsis;
 }
 
 .fs-select--compact {
