@@ -14,6 +14,8 @@
 - **Live Sky (MR / VR / Desktop):**
   - Parse `squawk` and `emergency` from live `adsb.lol` / `readsb` feeds.
   - Highlight active `7700` / `7600` / `7500` aircraft in high-contrast red with a `⚠ 7700` badge in sky callouts and the Pop-up Flight Card.
+- **Verification test case:**
+  - Verify detection and trajectory reconstruction using the **Widerøe emergency landing at Bergen Airport (`ENBR`)** — cabin smoke incident where the crew squawked **`7700`** and diverted/landed at `ENBR` (59 people on board including 5 crew). Confirm that the `7700` event is captured in `emergency_squawks` and that jumping to `ENBR` at the event timestamp displays the full emergency descent and landing trajectory.
 
 ## Optional Live Sky AR Enhancements
 
