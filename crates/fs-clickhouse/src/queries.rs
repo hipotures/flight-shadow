@@ -612,17 +612,17 @@ impl ClickHouseStore {
         let rev: String = client
             .query(
                 "SELECT concat( \
-                    (SELECT concat( \
+                    ifNull((SELECT concat( \
                         toString(count()), '_', \
                         toString(countIf(status = 'completed')), '_', \
                         toString(sum(points_accepted)), '_', \
                         toString(max(toUnixTimestamp64Milli(ifNull(completed_at, started_at)))) \
-                    ) FROM import_manifests), \
+                    ) FROM import_manifests), '0_0_0_0'), \
                     '|', \
-                    (SELECT concat( \
+                    ifNull((SELECT concat( \
                         toString(count()), '_', \
                         toString(sum(point_count)) \
-                    ) FROM daily_coverage_by_source) \
+                    ) FROM daily_coverage_by_source), '0_0') \
                 )",
             )
             .fetch_one()
