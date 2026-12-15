@@ -1668,6 +1668,38 @@ struct ResolveLinkBody {
 }
 
 fn parse_lat_lon_pair(s: &str) -> Option<(f64, f64)> {
+    // Try OpenStreetMap query parameters ?lat=<lat>&lon=<lon>
+    if let Ok(url) = reqwest::Url::parse(s) {
+        let mut q_lat = None;
+        let mut q_lon = None;
+        for (k, v) in url.query_pairs() {
+            if k.eq_ignore_ascii_case("lat") || k.eq_ignore_ascii_case("mlat") {
+                q_lat = v.parse::<f64>().ok();
+            } else if k.eq_ignore_ascii_case("lon") || k.eq_ignore_ascii_case("mlon") {
+                q_lon = v.parse::<f64>().ok();
+            }
+        }
+        if let (Some(lat), Some(lon)) = (q_lat, q_lon)
+            && (-90.0..=90.0).contains(&lat)
+            && (-180.0..=180.0).contains(&lon)
+        {
+            return Some((lat, lon));
+        }
+        // Try OpenStreetMap fragment #map=<zoom>/<lat>/<lon>
+        if let Some(frag) = url.fragment()
+            && let Some(rest) = frag.strip_prefix("map=")
+        {
+            let mut parts = rest.split('/');
+            let _zoom = parts.next();
+            if let (Some(a), Some(b)) = (parts.next(), parts.next())
+                && let (Ok(lat), Ok(lon)) = (a.parse::<f64>(), b.parse::<f64>())
+                && (-90.0..=90.0).contains(&lat)
+                && (-180.0..=180.0).contains(&lon)
+            {
+                return Some((lat, lon));
+            }
+        }
+    }
     // Try !3d<lat>!4d<lon> (Google Maps exact pin coordinates)
     if let Some(i3) = s.find("!3d") {
         let rest = &s[i3 + 3..];
