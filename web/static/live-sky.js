@@ -335,8 +335,9 @@ export class LiveSkyLayer {
     }
     this.root.add(this.horizonGroup);
 
-    // 2. Batched GPU InstancedMesh for dark daylight-contrast backing halos (depth-occluded)
-    const haloGeo = new THREE.RingGeometry(0.0, 1.35, 16);
+    // 2. Batched GPU InstancedMesh for HOLLOW dark daylight-contrast backing ring
+    // (inner radius 0.70 keeps the center of the reticle 100% transparent so the real aircraft is never covered!)
+    const haloGeo = new THREE.RingGeometry(0.70, 1.14, 4);
     const haloMat = new THREE.MeshBasicMaterial({
       color: 0x020617,
       transparent: true,
@@ -352,8 +353,8 @@ export class LiveSkyLayer {
     this.haloMesh.renderOrder = 4;
     this.root.add(this.haloMesh);
 
-    // 3. Batched GPU InstancedMesh for predicted aircraft reticles (hollow diamond/ring, depth-occluded)
-    const reticleGeo = new THREE.RingGeometry(0.62, 1.05, 4);
+    // 3. Batched GPU InstancedMesh for predicted aircraft reticles (open hollow diamond, depth-occluded)
+    const reticleGeo = new THREE.RingGeometry(0.78, 1.05, 4);
     const reticleMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: false,
