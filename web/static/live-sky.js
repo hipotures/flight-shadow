@@ -14,7 +14,7 @@
 
 import { formatAltitude, formatDistance, formatSpeed } from './units.js';
 
-export const SKY_DOME_RADIUS_M = 250.0;
+export const SKY_DOME_RADIUS_M = 480.0;
 export const KNOTS_TO_MPS = 0.5144444444444445;
 export const FPM_TO_MPS = 0.00508;
 export const DEFAULT_FRESHNESS = Object.freeze({
@@ -42,14 +42,14 @@ export function enuToSkyDome(enu, radiusM = SKY_DOME_RADIUS_M) {
 }
 
 /**
- * Monotonic log-mapped sky-dome radius (200 m .. 248 m) from true slant range.
+ * Monotonic log-mapped sky-dome radius (400 m .. 475 m) from true slant range.
  * Closer aircraft sit physically closer in the WebGL depth buffer so hardware Z-testing
  * naturally occludes distant markers behind closer ones without stereo discomfort.
  */
 export function skyDomeRadiusForRange(slantRangeM) {
   const km = Math.max(0.5, Math.min(200.0, (Number.isFinite(slantRangeM) ? slantRangeM : 50000) / 1000.0));
   const t = Math.log10(km / 0.5) / Math.log10(200.0 / 0.5);
-  return 200.0 + t * 48.0;
+  return 400.0 + t * 75.0;
 }
 
 /**
@@ -302,7 +302,7 @@ export class LiveSkyLayer {
     // 15-degree azimuth ticks + 15/30/60 elevation arcs at N/E/S/W
     for (let deg = 0; deg < 360; deg += 15) {
       const rad = (deg * Math.PI) / 180;
-      const h = deg % 90 === 0 ? 12.0 : deg % 45 === 0 ? 7.0 : 3.5;
+      const h = deg % 90 === 0 ? 22.0 : deg % 45 === 0 ? 13.0 : 6.5;
       ringPts.push(
         Math.sin(rad) * SKY_DOME_RADIUS_M, 0, -Math.cos(rad) * SKY_DOME_RADIUS_M,
         Math.sin(rad) * SKY_DOME_RADIUS_M, h, -Math.cos(rad) * SKY_DOME_RADIUS_M,
@@ -329,8 +329,8 @@ export class LiveSkyLayer {
     for (const [txt, deg, col] of cardinals) {
       const sp = this._makeTextSprite(txt, col, 40, true);
       const rad = (deg * Math.PI) / 180;
-      sp.position.set(Math.sin(rad) * (SKY_DOME_RADIUS_M - 4), 18, -Math.cos(rad) * (SKY_DOME_RADIUS_M - 4));
-      sp.scale.set(14, 14, 1);
+      sp.position.set(Math.sin(rad) * (SKY_DOME_RADIUS_M - 8), 34, -Math.cos(rad) * (SKY_DOME_RADIUS_M - 8));
+      sp.scale.set(26, 26, 1);
       this.horizonGroup.add(sp);
     }
     this.root.add(this.horizonGroup);
@@ -661,15 +661,14 @@ export class LiveSkyLayer {
   }
 
   /**
-   * Apply current yaw + fine yaw + pitch calibration strictly to `#live-sky-root`.
-   * Never modifies XR camera pose or historical `#world` transforms.
+   * Apply current yaw + fine yaw calibration strictly around world +Y (gravity-plumb).
+   * Never tilts the sky dome around X/Z (which would roll the horizon when looking sideways)
+   * and never modifies XR camera tracking.
    */
   applyCalibrationTransform() {
     const totalYawRad =
       ((this.calibration.yawOffsetDeg + this.calibration.fineYawTrimDeg) * Math.PI) / 180;
-    const pitchRad = (this.calibration.pitchTrimDeg * Math.PI) / 180;
-    // Positive +totalYawRad around +Y rotates landmark at true_az into the captured xr_az direction
-    this.root.rotation.set(pitchRad, totalYawRad, 0, 'YXZ');
+    this.root.rotation.set(0, totalYawRad, 0, 'YXZ');
   }
 
   _calStorageKey(profileId) {
@@ -867,15 +866,16 @@ export class LiveSkyLayer {
 
     const distTxt = formatDistance(ap.distance_km || 0);
     const sp = this._makeTextSprite(`✈ ${ap.code} · ${distTxt}`, '#38bdf8', 30, true);
-    const h = 12.5;
-    const labelY = Math.max(y, 6) + 14;
+    const domeScale = SKY_DOME_RADIUS_M / 250.0;
+    const h = 12.5 * domeScale;
+    const labelY = Math.max(y, 6 * domeScale) + 14 * domeScale;
     sp.position.set(x, labelY, z);
     sp.scale.set(h * (sp.userData.aspect || 2.8), h, 1);
     this.nearestAirportGroup.add(sp);
 
     const pinGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(x, 0, z),
-      new THREE.Vector3(x, labelY - 5, z),
+      new THREE.Vector3(x, labelY - 5 * domeScale, z),
     ]);
     const pinMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
     this.nearestAirportGroup.add(new THREE.Line(pinGeo, pinMat));
@@ -907,12 +907,13 @@ export class LiveSkyLayer {
 
       const errSuffix = errDeg >= 1.0 ? ` (±${errDeg.toFixed(1)}°)` : '';
       const sp = this._makeTextSprite(`▲ ${lm.name}${errSuffix}`, '#fbbf24', 28, true);
-      const h = 11;
-      sp.position.set(x, Math.max(y, 4) + 7, z);
+      const domeScale = SKY_DOME_RADIUS_M / 250.0;
+      const h = 11 * domeScale;
+      sp.position.set(x, Math.max(y, 4 * domeScale) + 7 * domeScale, z);
       sp.scale.set(h * (sp.userData.aspect || 2.5), h, 1);
       this.landmarkGroup.add(sp);
 
-      const pinTopY = Math.max(y, 4) + 3;
+      const pinTopY = Math.max(y, 4 * domeScale) + 3 * domeScale;
       const pinGeo = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(x, 0, z),
         new THREE.Vector3(x, pinTopY, z),
@@ -924,8 +925,8 @@ export class LiveSkyLayer {
       if (errDeg >= 1.0) {
         const clampedErrRad = (Math.min(30.0, errDeg) * Math.PI) / 180.0;
         const baseAzRad = Math.atan2(de, dn);
-        const rBracket = SKY_DOME_RADIUS_M - 3;
-        const bracketY = Math.max(y, 4) + 1.5;
+        const rBracket = SKY_DOME_RADIUS_M - 6;
+        const bracketY = Math.max(y, 4 * domeScale) + 1.5 * domeScale;
 
         for (const [sign, glyph] of [
           [-1, '<'],
@@ -936,12 +937,12 @@ export class LiveSkyLayer {
           const bz = -Math.cos(az) * rBracket;
           const bSp = this._makeTextSprite(glyph, '#f59e0b', 32, true);
           bSp.position.set(bx, bracketY, bz);
-          bSp.scale.set(7.5, 7.5, 1);
+          bSp.scale.set(7.5 * domeScale, 7.5 * domeScale, 1);
           this.landmarkGroup.add(bSp);
 
           const tickGeo = new THREE.BufferGeometry().setFromPoints([
             new THREE.Vector3(bx, 0, bz),
-            new THREE.Vector3(bx, bracketY - 2.0, bz),
+            new THREE.Vector3(bx, bracketY - 2.0 * domeScale, bz),
           ]);
           const tickMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.55 });
           this.landmarkGroup.add(new THREE.Line(tickGeo, tickMat));
@@ -1128,10 +1129,18 @@ export class LiveSkyLayer {
   tick(cameraWorldPos) {
     if (!this.active) return;
 
+    // Keep the sky dome strictly centered on the observer's real eye/head position
+    // (translation ONLY — never rotation!) so walking to the balcony or leaning sideways
+    // introduces ZERO translational parallax and the horizon stays at exact eye level.
+    if (cameraWorldPos) {
+      this.root.position.copy(cameraWorldPos);
+    }
+
     const t0 = performance.now();
     const nowUtcMs = Date.now();
     const nowPerf = t0;
     const markerScale = this.prefs.markerScale || 1.0;
+    const domeScale = SKY_DOME_RADIUS_M / 250.0;
     const brightness = (this.prefs.brightness || 1.0) * (this.prefs.nightDim ? 0.45 : 1.0);
     this.horizonLine.material.opacity = this.prefs.nightDim ? 0.2 : this.passthroughMode ? 0.55 : 0.42;
     if (this.nearestAirportGroup) {
@@ -1194,7 +1203,7 @@ export class LiveSkyLayer {
 
       const isSel = icao === this.selectedIcao;
       const isHov = icao === this.hoveredIcao;
-      const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale * radialScale;
+      const baseSz = (isSel ? 5.8 : isHov ? 4.8 : 3.6) * markerScale * domeScale * radialScale;
 
       // Color by freshness, approach highlight & altitude state (daylight-legible)
       if (isSel) {
@@ -1339,7 +1348,7 @@ export class LiveSkyLayer {
         selectedCandidate.freshness,
         selectedCandidate.isApproaching,
       );
-      const rs = selectedCandidate.radialScale || 1.0;
+      const rs = (selectedCandidate.radialScale || 1.0) * domeScale;
       this.selectedCalloutSprite.userData.icao = selectedCandidate.icao;
       this.selectedCalloutSprite.position.set(
         selectedCandidate.pos[0],
@@ -1368,7 +1377,7 @@ export class LiveSkyLayer {
       const sp = this.labelPool[i];
       if (i < visibleCandidates.length) {
         const c = visibleCandidates[i];
-        const rs = c.radialScale || 1.0;
+        const rs = (c.radialScale || 1.0) * domeScale;
         this._updateCalloutSprite(sp, c.ac, c.freshness, c.isSel || c.isHov);
         sp.userData.icao = c.icao;
         const hovBoost = c.isHov ? 1.38 : 1.0;

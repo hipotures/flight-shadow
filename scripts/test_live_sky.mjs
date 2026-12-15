@@ -119,7 +119,7 @@ import {
   const rNear = skyDomeRadiusForRange(2000);
   const rMid = skyDomeRadiusForRange(25000);
   const rFar = skyDomeRadiusForRange(120000);
-  assert(rNear >= 200 && rFar <= 248);
+  assert(rNear >= 400 && rFar <= 475);
   assert(rNear < rMid && rMid < rFar);
 }
 

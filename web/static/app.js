@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.15';
-import { FlightShadowScene } from './scene.js?v=5.15';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.16';
+import { FlightShadowScene } from './scene.js?v=5.16';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.15';
-import { VrPanelRig } from './vr-panels.js?v=5.15';
+import { VrControllerManager } from './vr-controls.js?v=5.16';
+import { VrPanelRig } from './vr-panels.js?v=5.16';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1494,7 +1494,7 @@ async function boot() {
         if (!liveSky || !liveSky.active) return null;
         if (!livePickRaycaster) livePickRaycaster = new window.THREE.Raycaster();
         livePickRaycaster.near = 0.5;
-        livePickRaycaster.far = 500;
+        livePickRaycaster.far = 650;
         livePickRaycaster.set(origin, dir);
         livePickRaycaster.camera = camEl.getObject3D('camera') || sceneEl.camera || null;
         const hit = liveSky.pickWithRay(livePickRaycaster);
@@ -1508,7 +1508,7 @@ async function boot() {
         if (!liveSky || !liveSky.active) return null;
         if (!livePickRaycaster) livePickRaycaster = new window.THREE.Raycaster();
         livePickRaycaster.near = 0.5;
-        livePickRaycaster.far = 500;
+        livePickRaycaster.far = 650;
         livePickRaycaster.set(origin, dir);
         livePickRaycaster.camera = camEl.getObject3D('camera') || sceneEl.camera || null;
         return liveSky.pickWithRay(livePickRaycaster);
@@ -1673,6 +1673,7 @@ async function boot() {
     );
 
     let livePickRaycaster = null;
+    let liveHeadPos = null;
     let statsAccum = 0;
 
     async function captureVrSnapshot() {
@@ -2556,7 +2557,16 @@ async function boot() {
           console.error('[fs-tick scene]', err);
         }
         try {
-          if (liveSky && liveSky.active) liveSky.tick(camEl.object3D.position);
+          if (liveSky && liveSky.active) {
+            if (!liveHeadPos) liveHeadPos = new window.THREE.Vector3();
+            const renderer = sceneEl.renderer;
+            const headCam =
+              renderer && renderer.xr && renderer.xr.isPresenting
+                ? renderer.xr.getCamera()
+                : camEl.getObject3D('camera') || camEl.object3D;
+            headCam.getWorldPosition(liveHeadPos);
+            liveSky.tick(liveHeadPos);
+          }
         } catch (err) {
           console.error('[fs-tick liveSky]', err);
         }

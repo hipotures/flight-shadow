@@ -1165,11 +1165,11 @@ export class VrControllerManager {
       this.hudToast.sprite.visible = false;
     }
 
-    // Live Sky AR/VR: keep georeferenced rig stationary; use L-Stick X for smooth True-North yaw trim
+    // Live Sky AR/VR: keep georeferenced rig stationary; use intentional L-Stick X (>0.35) for smooth True-North yaw trim
     if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
-      const lx = this._applyDeadzone(this.leftStick.x);
-      if (lx !== 0 && this.actions.adjustLiveFineYaw) {
-        this.actions.adjustLiveFineYaw(lx * 18.0 * dtSec);
+      if (Math.abs(this.leftStick.x) > 0.35 && this.actions.adjustLiveFineYaw) {
+        const lx = this._applyDeadzone(this.leftStick.x);
+        if (lx !== 0) this.actions.adjustLiveFineYaw(lx * 14.0 * dtSec);
       }
       this.panelRig.update();
       return;
