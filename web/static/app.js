@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.8';
-import { FlightShadowScene } from './scene.js?v=5.8';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.9';
+import { FlightShadowScene } from './scene.js?v=5.9';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.8';
-import { VrPanelRig } from './vr-panels.js?v=5.8';
+import { VrControllerManager } from './vr-controls.js?v=5.9';
+import { VrPanelRig } from './vr-panels.js?v=5.9';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1810,6 +1810,15 @@ async function boot() {
       if (fsEl) {
         fsEl.textContent = `SSE: ${st.sseState} · ${st.providerId} · ${st.aircraftCount} ac · ${Math.round(st.lastSseLatencyMs)} ms`;
       }
+      const provSel = $('live-provider-select');
+      if (provSel && st.providerId && provSel.value !== st.providerId) {
+        for (const opt of provSel.options) {
+          if (opt.value === st.providerId) {
+            provSel.value = st.providerId;
+            break;
+          }
+        }
+      }
       const calBadge = $('live-cal-badge');
       const calDet = $('live-cal-detail');
       if (calBadge && calDet) {
@@ -2248,6 +2257,96 @@ async function boot() {
     }
     if ($('btn-clear-live-selection')) {
       $('btn-clear-live-selection').addEventListener('click', () => liveSky.selectAircraft(null));
+    }
+
+    // Quest Media Sync (deduplicated upload of AR/VR screenshots & videos to /api/v1/captures)
+    if ($('btn-live-sync-photos') && $('live-sync-input')) {
+      const syncBtn = $('btn-live-sync-photos');
+      const syncInput = $('live-sync-input');
+      const syncStatus = $('live-sync-status');
+
+      async function sha256Hex(arrayBuffer) {
+        if (!window.crypto || !window.crypto.subtle) return '';
+        const digest = await window.crypto.subtle.digest('SHA-256', arrayBuffer);
+        return Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
+
+      syncBtn.addEventListener('click', () => {
+        syncInput.value = '';
+        syncInput.click();
+      });
+
+      syncInput.addEventListener('change', async () => {
+        const files = Array.from(syncInput.files || []);
+        if (!files.length) return;
+        syncBtn.disabled = true;
+        if (syncStatus) syncStatus.textContent = `Checking ${files.length} file(s) against server…`;
+
+        try {
+          const existingResp = await fetch('/api/v1/captures');
+          const existing = existingResp.ok ? await existingResp.json() : { hashes: [], names: [] };
+          const knownHashes = new Set(existing.hashes || []);
+          const knownNameSizes = new Set(
+            (existing.names || []).map((n) => `${n.name}::${n.bytes}`)
+          );
+
+          let uploaded = 0;
+          let skipped = 0;
+          let failed = 0;
+
+          for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            if (knownNameSizes.has(`${f.name}::${f.size}`)) {
+              skipped++;
+              if (syncStatus) {
+                syncStatus.textContent = `[${i + 1}/${files.length}] Skipped (exists): ${f.name.slice(0, 24)}`;
+              }
+              continue;
+            }
+            const buf = await f.arrayBuffer();
+            const hash = await sha256Hex(buf);
+            if (hash && knownHashes.has(hash)) {
+              skipped++;
+              if (syncStatus) {
+                syncStatus.textContent = `[${i + 1}/${files.length}] Skipped (same content): ${f.name.slice(0, 20)}`;
+              }
+              continue;
+            }
+            if (syncStatus) {
+              syncStatus.textContent = `Uploading ${i + 1}/${files.length}: ${f.name.slice(0, 24)}…`;
+            }
+            const qs = new URLSearchParams({
+              label: 'quest',
+              name: f.name,
+              ...(hash ? { sha256: hash } : {}),
+            });
+            const r = await fetch(`/api/v1/captures?${qs.toString()}`, {
+              method: 'POST',
+              headers: { 'Content-Type': f.type || 'application/octet-stream' },
+              body: buf,
+            });
+            if (r.ok) {
+              const res = await r.json();
+              if (res.skipped) skipped++;
+              else uploaded++;
+              if (hash) knownHashes.add(hash);
+              knownNameSizes.add(`${f.name}::${f.size}`);
+            } else {
+              failed++;
+            }
+          }
+
+          if (syncStatus) {
+            syncStatus.textContent = `Done: ${uploaded} uploaded, ${skipped} skipped${failed ? `, ${failed} failed` : ''}`;
+          }
+        } catch (err) {
+          if (syncStatus) syncStatus.textContent = `Sync error: ${String(err).slice(0, 40)}`;
+        } finally {
+          syncBtn.disabled = false;
+        }
+      });
     }
 
     // Desktop click picking for Live Sky aircraft reticles

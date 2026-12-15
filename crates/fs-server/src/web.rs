@@ -1467,23 +1467,94 @@ async fn import_observer_profiles(
 #[derive(Debug, Deserialize)]
 struct CaptureQuery {
     label: Option<String>,
+    name: Option<String>,
+    sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CaptureIndexEntry {
+    filename: String,
+    original_name: Option<String>,
+    sha256: Option<String>,
+    bytes: usize,
+    uploaded_at_utc: String,
+}
+
+fn captures_dir_path() -> std::path::PathBuf {
+    let dir_str = std::env::var("FS_CAPTURES_DIR")
+        .unwrap_or_else(|_| "/home/user/flightshadow-data/captures".to_string());
+    std::path::PathBuf::from(dir_str)
+}
+
+async fn load_captures_index(dir: &std::path::Path) -> Vec<CaptureIndexEntry> {
+    let idx_path = dir.join("captures-index.json");
+    match tokio::fs::read(&idx_path).await {
+        Ok(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+async fn save_captures_index(dir: &std::path::Path, entries: &[CaptureIndexEntry]) -> std::io::Result<()> {
+    let idx_path = dir.join("captures-index.json");
+    let raw = serde_json::to_vec_pretty(entries).unwrap_or_else(|_| b"[]".to_vec());
+    tokio::fs::write(idx_path, raw).await
+}
+
+fn detect_media_ext(body: &[u8]) -> Option<&'static str> {
+    if body.len() >= 8 && &body[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if body.len() >= 3 && body[0] == 0xFF && body[1] == 0xD8 && body[2] == 0xFF {
+        return Some("jpg");
+    }
+    if body.len() >= 12 && &body[..4] == b"RIFF" && &body[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if body.len() >= 12 && &body[4..8] == b"ftyp" {
+        return Some("mp4");
+    }
+    None
+}
+
+async fn list_vr_captures() -> Response {
+    let dir = captures_dir_path();
+    let entries = load_captures_index(&dir).await;
+    let hashes: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e.sha256.as_deref())
+        .collect();
+    let names: Vec<Value> = entries
+        .iter()
+        .filter_map(|e| {
+            e.original_name
+                .as_deref()
+                .map(|n| json!({ "name": n, "bytes": e.bytes }))
+        })
+        .collect();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "count": entries.len(),
+            "files": entries,
+            "hashes": hashes,
+            "names": names,
+        })),
+    )
+        .into_response()
 }
 
 async fn post_vr_capture(
     Query(q): Query<CaptureQuery>,
     body: Bytes,
 ) -> Response {
-    const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-    if body.len() < 8 || &body[..8] != PNG_MAGIC {
+    let Some(ext) = detect_media_ext(&body) else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "expected valid PNG image body" })),
+            Json(json!({ "error": "expected valid PNG, JPEG, WebP, or MP4 media body" })),
         )
             .into_response();
-    }
-    let dir_str = std::env::var("FS_CAPTURES_DIR")
-        .unwrap_or_else(|_| "/home/user/flightshadow-data/captures".to_string());
-    let dir = std::path::PathBuf::from(&dir_str);
+    };
+    let dir = captures_dir_path();
     if let Err(err) = tokio::fs::create_dir_all(&dir).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1491,6 +1562,41 @@ async fn post_vr_capture(
         )
             .into_response();
     }
+
+    let clean_orig = q.name.as_deref().map(|n| {
+        std::path::Path::new(n)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(n)
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+            .take(120)
+            .collect::<String>()
+    });
+    let clean_sha = q.sha256.as_deref().and_then(|h| {
+        let hex: String = h.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if hex.len() == 64 { Some(hex.to_lowercase()) } else { None }
+    });
+
+    // Deduplicate against captures-index.json (by exact SHA-256 or by original_name + exact byte size)
+    let mut index = load_captures_index(&dir).await;
+    if let Some(existing) = index.iter().find(|e| {
+        (clean_sha.is_some() && e.sha256 == clean_sha)
+            || (clean_orig.is_some() && e.original_name == clean_orig && e.bytes == body.len())
+    }) {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "skipped": true,
+                "reason": "duplicate",
+                "filename": existing.filename,
+                "bytes": existing.bytes,
+            })),
+        )
+            .into_response();
+    }
+
     let safe_label: String = q
         .label
         .unwrap_or_else(|| "vr".to_string())
@@ -1504,8 +1610,28 @@ async fn post_vr_capture(
         safe_label.to_lowercase()
     };
     let ts = Utc::now().format("%Y%m%d-%H%M%SZ");
-    let filename = format!("fs-{ts}-{tag}.png");
-    let full_path = dir.join(&filename);
+    let filename = if let Some(ref orig) = clean_orig {
+        let stem = orig.trim_end_matches(&format!(".{ext}")).replace(' ', "_");
+        let safe_stem: String = stem
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(64)
+            .collect();
+        if safe_stem.is_empty() {
+            format!("fs-{ts}-{tag}.{ext}")
+        } else {
+            format!("{safe_stem}.{ext}")
+        }
+    } else {
+        format!("fs-{ts}-{tag}.{ext}")
+    };
+    let mut full_path = dir.join(&filename);
+    let mut final_name = filename;
+    if full_path.exists() {
+        final_name = format!("fs-{ts}-{final_name}");
+        full_path = dir.join(&final_name);
+    }
+
     if let Err(err) = tokio::fs::write(&full_path, &body).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1513,11 +1639,22 @@ async fn post_vr_capture(
         )
             .into_response();
     }
+
+    index.push(CaptureIndexEntry {
+        filename: final_name.clone(),
+        original_name: clean_orig,
+        sha256: clean_sha,
+        bytes: body.len(),
+        uploaded_at_utc: Utc::now().to_rfc3339(),
+    });
+    let _ = save_captures_index(&dir, &index).await;
+
     (
         StatusCode::OK,
         Json(json!({
             "ok": true,
-            "filename": filename,
+            "skipped": false,
+            "filename": final_name,
             "path": full_path.to_string_lossy(),
             "bytes": body.len(),
         })),
@@ -1580,7 +1717,9 @@ pub async fn router(app: AppState) -> Result<Router> {
         .route("/api/v1/flow.bin", get(query_flow_bin))
         .route(
             "/api/v1/captures",
-            post(post_vr_capture).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+            get(list_vr_captures)
+                .post(post_vr_capture)
+                .layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route("/api/v1/live/status", get(get_live_status))
         .route("/api/v1/live/provider", post(post_live_provider))

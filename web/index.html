@@ -168,6 +168,13 @@
               <label class="fs-label" for="live-hist-opacity">Historical Opacity <span class="fs-mono" id="live-hist-opacity-val">35%</span></label>
               <input id="live-hist-opacity" class="fs-range" type="range" min="0.1" max="0.9" step="0.05" value="0.35">
             </div>
+            <div class="fs-section-divider"></div>
+            <div class="fs-label-row">
+              <span class="fs-label">Quest Media Sync</span>
+              <button id="btn-live-sync-photos" class="tm-btn tm-btn--sm" title="Select Quest screenshots/videos — already synced files are skipped automatically">Sync Photo/Video</button>
+              <input id="live-sync-input" type="file" multiple accept="image/*,video/mp4" hidden>
+            </div>
+            <div id="live-sync-status" class="fs-meta-line fs-mono">Select photos/videos — duplicates skipped automatically</div>
             <div class="fs-meta-line fs-live-safety">
               OBSERVATIONAL ONLY — Not for aviation navigation or collision avoidance. ADS-B coverage is incomplete; absence of a marker never indicates clear airspace.
             </div>
@@ -511,6 +518,6 @@
     <button id="btn-floating-ar" class="tm-btn tm-btn--primary fs-floating-ar" hidden>ENTER AR (MR)</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=5.8"></script>
+  <script type="module" src="/static/app.js?v=5.9"></script>
 </body>
 </html>
