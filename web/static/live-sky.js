@@ -247,6 +247,7 @@ export class LiveSkyLayer {
       markerScale: 1.0,
       showLabels: true,
       showTrails: true,
+      showNearestAirport: true,
       brightness: 1.0,
       nightDim: false,
       approachOnly: false,
@@ -430,9 +431,11 @@ export class LiveSkyLayer {
     this.trailLines.frustumCulled = false;
     this.root.add(this.trailLines);
 
-    // 8. Landmark beacons & compact callsign label pool (max 24 closest/selected labels to prevent clutter)
+    // 8. Landmark beacons, nearest-airport horizon beacon & compact callsign label pool
     this.landmarkGroup = new THREE.Group();
     this.root.add(this.landmarkGroup);
+    this.nearestAirportGroup = new THREE.Group();
+    this.root.add(this.nearestAirportGroup);
 
     this.labelPool = [];
     for (let i = 0; i < 24; i++) {
@@ -790,8 +793,10 @@ export class LiveSkyLayer {
           name: ap.name,
           lat_deg: ap.latitude_deg,
           lon_deg: ap.longitude_deg,
+          elevation_m: ap.elevation_ft != null ? ap.elevation_ft * 0.3048 : 0,
           distance_km: first.distance_km,
         };
+        this._rebuildNearestAirportBeacon();
         this._emitStatus();
       }
     } catch {}
@@ -836,6 +841,43 @@ export class LiveSkyLayer {
       return best;
     }
     return null;
+  }
+
+  _rebuildNearestAirportBeacon() {
+    while (this.nearestAirportGroup.children.length > 0) {
+      const ch = this.nearestAirportGroup.children.pop();
+      if (ch.material?.map) ch.material.map.dispose();
+      if (ch.material) ch.material.dispose();
+      if (ch.geometry) ch.geometry.dispose();
+    }
+    if (!this.activeProfile || !this.nearestAirport) return;
+
+    const THREE = this.THREE;
+    const ap = this.nearestAirport;
+    const obsLat = this.activeProfile.lat_deg;
+    const obsLon = this.activeProfile.lon_deg;
+    const obsAlt = (this.activeProfile.elevation_m || 0) + (this.activeProfile.height_above_ground_m || 1.7);
+    const cosLat = Math.cos((obsLat * Math.PI) / 180);
+
+    const dn = (ap.lat_deg - obsLat) * 111132.0;
+    const de = (ap.lon_deg - obsLon) * 111320.0 * cosLat;
+    const du = (ap.elevation_m || 0) - obsAlt;
+    const [x, y, z] = enuToSkyDome([de, dn, du], SKY_DOME_RADIUS_M - 5);
+
+    const distTxt = formatDistance(ap.distance_km || 0);
+    const sp = this._makeTextSprite(`✈ ${ap.code} · ${distTxt}`, '#38bdf8', 30, true);
+    const h = 12.5;
+    const labelY = Math.max(y, 6) + 14;
+    sp.position.set(x, labelY, z);
+    sp.scale.set(h * (sp.userData.aspect || 2.8), h, 1);
+    this.nearestAirportGroup.add(sp);
+
+    const pinGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(x, 0, z),
+      new THREE.Vector3(x, labelY - 5, z),
+    ]);
+    const pinMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
+    this.nearestAirportGroup.add(new THREE.Line(pinGeo, pinMat));
   }
 
   _rebuildLandmarkBeacons() {
@@ -1091,6 +1133,9 @@ export class LiveSkyLayer {
     const markerScale = this.prefs.markerScale || 1.0;
     const brightness = (this.prefs.brightness || 1.0) * (this.prefs.nightDim ? 0.45 : 1.0);
     this.horizonLine.material.opacity = this.prefs.nightDim ? 0.2 : this.passthroughMode ? 0.55 : 0.42;
+    if (this.nearestAirportGroup) {
+      this.nearestAirportGroup.visible = Boolean(this.prefs.showNearestAirport || this.prefs.approachOnly);
+    }
 
     let idx = 0;
     let vecOffset = 0;
