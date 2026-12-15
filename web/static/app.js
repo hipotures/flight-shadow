@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.10';
-import { FlightShadowScene } from './scene.js?v=5.10';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.11';
+import { FlightShadowScene } from './scene.js?v=5.11';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.10';
-import { VrPanelRig } from './vr-panels.js?v=5.10';
+import { VrControllerManager } from './vr-controls.js?v=5.11';
+import { VrPanelRig } from './vr-panels.js?v=5.11';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1890,9 +1890,14 @@ async function boot() {
           for (const lm of lms) {
             const opt = document.createElement('option');
             opt.value = lm.id;
-            opt.textContent = lm.name;
+            opt.textContent = lm.visible === false ? `[Hidden] ${lm.name}` : lm.name;
             lmSel.appendChild(opt);
           }
+        }
+        const togBtn = $('btn-live-toggle-landmark');
+        if (togBtn) {
+          const curLm = lms.find((l) => l.id === lmSel.value);
+          togBtn.textContent = curLm && curLm.visible === false ? 'Show' : 'Hide';
         }
       }
       liveSky.setObserverProfile(profile);
@@ -2276,6 +2281,7 @@ async function boot() {
           lat_deg: lat,
           lon_deg: lon,
           elevation_m: Number.isFinite(elev) ? elev : 0,
+          visible: true,
         };
         const updated = {
           ...prof,
@@ -2296,6 +2302,34 @@ async function boot() {
           if ($('live-landmark-select')) $('live-landmark-select').value = newLm.id;
         } else {
           alert(`Failed to save landmark: ${await r.text()}`);
+        }
+      });
+      $('live-landmark-select')?.addEventListener('change', () => {
+        const prof = liveSky.activeProfile;
+        const lmId = $('live-landmark-select')?.value;
+        const lm = prof?.landmarks?.find((l) => l.id === lmId);
+        const togBtn = $('btn-live-toggle-landmark');
+        if (togBtn) togBtn.textContent = lm && lm.visible === false ? 'Show' : 'Hide';
+      });
+      $('btn-live-toggle-landmark')?.addEventListener('click', async () => {
+        const prof = liveSky.activeProfile;
+        const lmId = $('live-landmark-select')?.value;
+        if (!prof || !lmId) return;
+        const nextLms = (prof.landmarks || []).map((l) =>
+          l.id === lmId ? { ...l, visible: l.visible === false ? true : false } : l
+        );
+        const updated = { ...prof, landmarks: nextLms };
+        const r = await fetch('/api/v1/observer-profiles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updated),
+        });
+        if (r.ok) {
+          await loadObserverProfiles(prof.id);
+          if ($('live-landmark-select')) {
+            $('live-landmark-select').value = lmId;
+            $('live-landmark-select').dispatchEvent(new Event('change'));
+          }
         }
       });
       $('btn-live-del-landmark')?.addEventListener('click', async () => {

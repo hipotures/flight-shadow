@@ -68,6 +68,10 @@ impl Default for LiveFreshnessConfig {
 }
 
 /// Known geographic landmark used for true-north sightline calibration.
+fn default_landmark_visible() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LandmarkRef {
     pub id: String,
@@ -77,6 +81,8 @@ pub struct LandmarkRef {
     pub elevation_m: f64,
     #[serde(default)]
     pub notes: String,
+    #[serde(default = "default_landmark_visible")]
+    pub visible: bool,
 }
 
 /// Persistent Observer Location Profile (stored independently from session XR calibration).
@@ -172,6 +178,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: 19.7667,
                     elevation_m: 240.0,
                     notes: "West threshold of Runway 07/25 (~1.3 km WSW)".to_string(),
+                    visible: true,
                 },
                 LandmarkRef {
                     id: "epkk-rwy25".to_string(),
@@ -180,6 +187,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: 19.8029,
                     elevation_m: 241.0,
                     notes: "East threshold of Runway 07/25 (~1.3 km ENE)".to_string(),
+                    visible: true,
                 },
                 LandmarkRef {
                     id: "krakow-kosciuszko".to_string(),
@@ -188,6 +196,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: 19.8933,
                     elevation_m: 326.0,
                     notes: "Prominent hilltop landmark ~8.2 km ESE".to_string(),
+                    visible: true,
                 },
                 LandmarkRef {
                     id: "krakow-pilsudski".to_string(),
@@ -196,6 +205,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: 19.8475,
                     elevation_m: 383.0,
                     notes: "Pilsudski Mound in Wolski Forest (Sowiniec, 383 m MSL)".to_string(),
+                    visible: true,
                 },
             ],
             source: "airport".to_string(),
@@ -218,6 +228,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: -0.4619,
                     elevation_m: 112.0,
                     notes: "87 m ATC tower ~2.8 km WNW".to_string(),
+                    visible: true,
                 },
                 LandmarkRef {
                     id: "egll-rwy27l".to_string(),
@@ -226,6 +237,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: -0.4341,
                     elevation_m: 24.0,
                     notes: "Southern runway approach threshold ~0.8 km W".to_string(),
+                    visible: true,
                 },
             ],
             source: "airport".to_string(),
@@ -248,6 +260,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: -73.7781,
                     elevation_m: 102.0,
                     notes: "Central ATC tower ~0.4 km SE".to_string(),
+                    visible: true,
                 },
                 LandmarkRef {
                     id: "kjfk-rwy13r".to_string(),
@@ -256,6 +269,7 @@ pub fn default_observer_profiles() -> Vec<ObserverProfile> {
                     lon_deg: -73.7972,
                     elevation_m: 4.0,
                     notes: "Primary bay runway ~1.4 km WSW".to_string(),
+                    visible: true,
                 },
             ],
             source: "airport".to_string(),
@@ -1000,6 +1014,7 @@ mod tests {
             lon_deg: 20.05,
             elevation_m: 250.0,
             notes: String::new(),
+            visible: true,
         };
         // Suppose user aimed XR controller along -Z (XR azimuth = 0 deg) at the East landmark
         let cal = compute_landmark_calibration(&obs, &lm, [0.0, 0.01, -1.0]).unwrap();

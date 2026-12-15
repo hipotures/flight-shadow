@@ -854,6 +854,7 @@ export class LiveSkyLayer {
     const cosLat = Math.cos((obsLat * Math.PI) / 180);
 
     for (const lm of this.activeProfile.landmarks) {
+      if (lm.visible === false) continue;
       const dn = (lm.lat_deg - obsLat) * 111132.0;
       const de = (lm.lon_deg - obsLon) * 111320.0 * cosLat;
       const du = (lm.elevation_m || 0) - obsAlt;
