@@ -600,6 +600,37 @@ impl ClickHouseStore {
         Ok(rows.into_iter().map(RunwayRecord::from).collect())
     }
 
+    /// Query a lightweight revision fingerprint covering `import_manifests` and
+    /// `daily_coverage_by_source` (without reading the large `aircraft_state` column).
+    /// Used by `fs-server` to validate its in-memory `/api/v1/availability` cache so any
+    /// import, forced reimport, failure, deletion, or coverage backfill invalidates immediately.
+    pub async fn get_availability_revision_tagged(
+        &self,
+        tag: Option<&QueryTag>,
+    ) -> Result<(String, String)> {
+        let (client, qid) = self.tagged_client(tag, "availability_revision");
+        let rev: String = client
+            .query(
+                "SELECT concat( \
+                    (SELECT concat( \
+                        toString(count()), '_', \
+                        toString(countIf(status = 'completed')), '_', \
+                        toString(sum(points_accepted)), '_', \
+                        toString(max(toUnixTimestamp64Milli(ifNull(completed_at, started_at)))) \
+                    ) FROM import_manifests), \
+                    '|', \
+                    (SELECT concat( \
+                        toString(count()), '_', \
+                        toString(sum(point_count)) \
+                    ) FROM daily_coverage_by_source) \
+                )",
+            )
+            .fetch_one()
+            .await
+            .context("query availability revision fingerprint")?;
+        Ok((rev, qid))
+    }
+
     /// Query per-UTC-day imported observation coverage.
     pub async fn get_daily_availability(&self) -> Result<Vec<DayCoverageRow>> {
         self.get_daily_availability_tagged(None)

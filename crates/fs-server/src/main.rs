@@ -54,6 +54,7 @@ pub struct AppState {
     pub web_dir: PathBuf,
     pub geo_store: Arc<GeoTileProvider>,
     pub live_hub: Arc<LiveSkyHub>,
+    pub availability_cache: Arc<web::AvailabilityCache>,
 }
 
 async fn shutdown_signal() {
@@ -134,6 +135,7 @@ async fn main() -> Result<()> {
         web_dir: s.web_dir,
         geo_store: Arc::new(geo_store),
         live_hub,
+        availability_cache: Arc::new(web::AvailabilityCache::new()),
     };
     let router = web::router(app).await?;
     let listener = tokio::net::TcpListener::bind(s.bind).await?;

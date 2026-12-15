@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -43,6 +43,40 @@ const HEADER_BENCHMARK_RUN: HeaderName = HeaderName::from_static("x-benchmark-ru
 const HEADER_BENCHMARK_SCENARIO: HeaderName = HeaderName::from_static("x-benchmark-scenario");
 const HEADER_BENCHMARK_COMMIT: HeaderName = HeaderName::from_static("x-benchmark-commit");
 const HEADER_FLOW_AGG_LEVEL: HeaderName = HeaderName::from_static("x-flow-aggregation-level");
+const HEADER_CACHE_STATUS: HeaderName = HeaderName::from_static("x-cache");
+
+struct CachedAvailability {
+    revision: String,
+    body: Bytes,
+}
+
+/// Revision-validated in-memory cache for `/api/v1/availability`.
+/// Avoids repeating the heavy `uniqExactMerge` scan over `daily_coverage_by_source`
+/// while guaranteeing immediate invalidation on any import, reimport, deletion, or backfill.
+pub struct AvailabilityCache {
+    entry: RwLock<Option<CachedAvailability>>,
+}
+
+impl AvailabilityCache {
+    pub fn new() -> Self {
+        Self {
+            entry: RwLock::new(None),
+        }
+    }
+
+    pub async fn get_if_matching(&self, revision: &str) -> Option<Bytes> {
+        let guard = self.entry.read().await;
+        guard
+            .as_ref()
+            .filter(|c| c.revision == revision)
+            .map(|c| c.body.clone())
+    }
+
+    pub async fn store(&self, revision: String, body: Bytes) {
+        let mut guard = self.entry.write().await;
+        *guard = Some(CachedAvailability { revision, body });
+    }
+}
 
 fn sanitize_benchmark_tag(raw: Option<&HeaderValue>) -> String {
     let Some(val) = raw.and_then(|v| v.to_str().ok()) else {
@@ -358,13 +392,57 @@ async fn get_nearby_airports(
     )
 }
 
-async fn get_availability(State(app): State<AppState>) -> ApiResponse {
+#[derive(Deserialize, Default)]
+struct AvailabilityQuery {
+    cache: Option<u8>,
+}
+
+async fn get_availability(
+    State(app): State<AppState>,
+    Query(q): Query<AvailabilityQuery>,
+) -> ApiResponse {
     let t0 = Instant::now();
     let req_id = next_id("req");
-    let tag_days = QueryTag::new("availability_days", &req_id, "/api/v1/availability");
-    let tag_man = QueryTag::new("availability_manifests", &req_id, "/api/v1/availability");
+    let use_cache = q.cache.map(|v| v != 0).unwrap_or(true);
 
     let t_db = Instant::now();
+    let mut query_ids = Vec::with_capacity(3);
+    let mut revision: Option<String> = None;
+
+    if use_cache {
+        let tag_rev = QueryTag::new("availability_revision", &req_id, "/api/v1/availability");
+        let (rev, qid_rev) = app
+            .store
+            .get_availability_revision_tagged(Some(&tag_rev))
+            .await
+            .map_err(internal_error)?;
+        query_ids.push(qid_rev);
+
+        if let Some(cached_body) = app.availability_cache.get_if_matching(&rev).await {
+            let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+            let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let timings = StageTimings {
+                db_ms,
+                process_ms: 0.0,
+                serialize_ms: 0.0,
+                total_ms,
+            };
+            let mut resp = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                cached_body,
+            )
+                .into_response();
+            attach_observability_headers(&mut resp, &req_id, &query_ids, &timings);
+            resp.headers_mut()
+                .insert(HEADER_CACHE_STATUS, HeaderValue::from_static("HIT"));
+            return Ok(resp);
+        }
+        revision = Some(rev);
+    }
+
+    let tag_days = QueryTag::new("availability_days", &req_id, "/api/v1/availability");
+    let tag_man = QueryTag::new("availability_manifests", &req_id, "/api/v1/availability");
     let (days, qid1) = app
         .store
         .get_daily_availability_tagged(Some(&tag_days))
@@ -375,19 +453,41 @@ async fn get_availability(State(app): State<AppState>) -> ApiResponse {
         .list_completed_manifests_tagged(Some(&tag_man))
         .await
         .map_err(internal_error)?;
+    query_ids.push(qid1);
+    query_ids.push(qid2);
     let db_ms = t_db.elapsed().as_secs_f64() * 1000.0;
 
-    json_with_observability(
-        json!({
-            "days": days,
-            "manifests": manifests,
-        }),
-        &req_id,
-        &[qid1, qid2],
-        t0,
+    let t_ser = Instant::now();
+    let payload = json!({
+        "days": days,
+        "manifests": manifests,
+    });
+    let body = Bytes::from(serde_json::to_vec(&payload).map_err(|e| internal_error(e.into()))?);
+    let serialize_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(rev) = revision {
+        app.availability_cache.store(rev, body.clone()).await;
+    }
+
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let timings = StageTimings {
         db_ms,
-        0.0,
+        process_ms: 0.0,
+        serialize_ms,
+        total_ms,
+    };
+    let mut resp = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
     )
+        .into_response();
+    attach_observability_headers(&mut resp, &req_id, &query_ids, &timings);
+    resp.headers_mut().insert(
+        HEADER_CACHE_STATUS,
+        HeaderValue::from_static(if use_cache { "MISS" } else { "BYPASS" }),
+    );
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -1956,4 +2056,38 @@ pub async fn router(app: AppState) -> Result<Router> {
         .with_state(app);
 
     Ok(application.into_router().merge(api))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn availability_cache_hits_on_same_revision_and_invalidates_on_change() {
+        let cache = AvailabilityCache::new();
+        assert!(cache.get_if_matching("151_76_100_1000|147_100").await.is_none());
+
+        let body_v1 = Bytes::from_static(br#"{"days":[],"manifests":[]}"#);
+        cache
+            .store("151_76_100_1000|147_100".to_string(), body_v1.clone())
+            .await;
+
+        assert_eq!(
+            cache.get_if_matching("151_76_100_1000|147_100").await,
+            Some(body_v1)
+        );
+        // Any change in manifest count, completed count, accepted points, timestamp, or coverage rows invalidates.
+        assert!(cache.get_if_matching("152_77_200_2000|149_200").await.is_none());
+        assert!(cache.get_if_matching("151_76_100_1000|147_101").await.is_none());
+
+        let body_v2 = Bytes::from_static(br#"{"days":[{"day_utc":"2026-12-12"}],"manifests":[]}"#);
+        cache
+            .store("152_77_200_2000|149_200".to_string(), body_v2.clone())
+            .await;
+        assert_eq!(
+            cache.get_if_matching("152_77_200_2000|149_200").await,
+            Some(body_v2)
+        );
+        assert!(cache.get_if_matching("151_76_100_1000|147_100").await.is_none());
+    }
 }
