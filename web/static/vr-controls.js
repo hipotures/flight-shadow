@@ -907,20 +907,15 @@ export class VrControllerManager {
     if (hand === 'left') this.leftGrip = true;
     else this.rightGrip = true;
 
-    // Live Sky AR/VR direct grip shortcuts: L-Grip = Night Dim, R-Grip = Switch Provider
+    // Live Sky AR/VR direct grip shortcuts: L-Grip = Night Dim.
+    // R-Grip is intentionally unbound in Live Sky so squeezing the right controller while
+    // pressing Meta + Trigger for Quest screenshots NEVER switches the live provider!
     if (this.actions.isLiveSkyActive && this.actions.isLiveSkyActive()) {
       if (hand === 'left' && this.actions.toggleLiveNightDim) {
         const on = this.actions.toggleLiveNightDim();
         this._showHudToast(on ? 'Night Dim: ON' : 'Night Dim: OFF', '#38bdf8');
         this._pulseHaptic('left', 0.18, 20);
-        this.panelRig.markDirty();
-        this.panelRig.update();
-      } else if (hand === 'right' && this.actions.cycleLiveProvider) {
-        const nextProv = this.actions.cycleLiveProvider();
-        this._showHudToast(`Provider: ${nextProv}`, '#34d399');
-        this._pulseHaptic('right', 0.2, 22);
-        this.panelRig.markDirty();
-        this.panelRig.update();
+        this.panelRig.markPanelDirty('ctrl');
       }
       return;
     }
