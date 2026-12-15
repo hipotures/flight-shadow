@@ -410,13 +410,101 @@ impl LiveAdsbProvider for AdsbLolProvider {
                 .context("poll ADSB.lol v2 point endpoint")?;
             let status = resp.status();
             if status.as_u16() == 429 {
-                return Err(anyhow!("RATE_LIMIT: ADSB.lol returned HTTP 429"));
+                // Automatic failover to opendata.adsb.fi when ADSB.lol hits its 500/day IP quota
+                let fi_url = format!(
+                    "https://opendata.adsb.fi/api/v2/lat/{:.4}/lon/{:.4}/dist/{}",
+                    region.lat_deg, region.lon_deg, dist_nm
+                );
+                let fi_resp = self
+                    .http
+                    .get(&fi_url)
+                    .send()
+                    .await
+                    .context("failover poll adsb.fi v2 endpoint")?;
+                if !fi_resp.status().is_success() {
+                    return Err(anyhow!(
+                        "RATE_LIMIT: ADSB.lol 429 and adsb.fi failover HTTP {}",
+                        fi_resp.status()
+                    ));
+                }
+                let fi_json: Value = fi_resp.json().await.context("parse adsb.fi failover JSON")?;
+                return Ok(normalize_readsb_payload(&fi_json, "adsbfi", now_ms));
             }
             if !status.is_success() {
                 return Err(anyhow!("ADSB.lol HTTP {status}"));
             }
             let json: Value = resp.json().await.context("parse ADSB.lol JSON")?;
             Ok(normalize_readsb_payload(&json, "adsblol", now_ms))
+        })
+    }
+}
+
+/// Public remote ADS-B provider using adsb.fi OpenData v2 (`https://opendata.adsb.fi/api/v2`).
+pub struct AdsbFiProvider {
+    base_url: String,
+    http: reqwest::Client,
+}
+
+impl AdsbFiProvider {
+    pub fn new(base_url: Option<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .user_agent("FlightShadow/0.1 (LiveSky M5; respectful polling)")
+            .build()
+            .unwrap_or_default();
+        Self {
+            base_url: base_url.unwrap_or_else(|| "https://opendata.adsb.fi/api/v2".to_string()),
+            http,
+        }
+    }
+}
+
+impl LiveAdsbProvider for AdsbFiProvider {
+    fn id(&self) -> &'static str {
+        "adsbfi"
+    }
+    fn label(&self) -> &'static str {
+        "adsb.fi OpenData v2"
+    }
+    fn kind(&self) -> &'static str {
+        "remote_api"
+    }
+    fn min_poll_interval_ms(&self) -> u64 {
+        3_000
+    }
+    fn license_note(&self) -> &'static str {
+        "adsb.fi OpenData v2 (community open ADS-B; 1 req/s rate limit)"
+    }
+
+    fn fetch_region<'a>(
+        &'a self,
+        region: LiveRegion,
+        now_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<LiveObservation>>> + Send + 'a>> {
+        Box::pin(async move {
+            let dist_nm = (region.radius_km / 1.852).clamp(5.0, 250.0).round() as u32;
+            let url = format!(
+                "{}/lat/{:.4}/lon/{:.4}/dist/{}",
+                self.base_url.trim_end_matches('/'),
+                region.lat_deg,
+                region.lon_deg,
+                dist_nm
+            );
+            let resp = self
+                .http
+                .get(&url)
+                .send()
+                .await
+                .context("poll adsb.fi v2 endpoint")?;
+            let status = resp.status();
+            if status.as_u16() == 429 {
+                return Err(anyhow!("RATE_LIMIT: adsb.fi returned HTTP 429"));
+            }
+            if !status.is_success() {
+                return Err(anyhow!("adsb.fi HTTP {status}"));
+            }
+            let json: Value = resp.json().await.context("parse adsb.fi JSON")?;
+            Ok(normalize_readsb_payload(&json, "adsbfi", now_ms))
         })
     }
 }
@@ -802,6 +890,7 @@ impl LiveSkyHub {
             Arc::new(SimulatedProvider) as Arc<dyn LiveAdsbProvider>,
             Arc::new(RecordedReplayProvider::from_path_or_builtin(replay_path.as_deref())),
             Arc::new(ReadsbProvider::new(readsb_url)),
+            Arc::new(AdsbFiProvider::new(None)),
             Arc::new(AdsbLolProvider::new(adsblol_url)),
         ]
         .into_iter()
@@ -818,7 +907,7 @@ impl LiveSkyHub {
         .collect();
 
         let (tx, _) = broadcast::channel(128);
-        let active = if ["simulated", "replay", "readsb", "adsblol"].contains(&default_provider.as_str()) {
+        let active = if ["simulated", "replay", "readsb", "adsbfi", "adsblol"].contains(&default_provider.as_str()) {
             default_provider
         } else {
             "simulated".to_string()
@@ -880,7 +969,7 @@ impl LiveSkyHub {
         };
         if !valid {
             return Err(anyhow!(
-                "unknown provider '{provider_id}'; expected one of simulated, replay, readsb, adsblol"
+                "unknown provider '{provider_id}'; expected one of simulated, replay, readsb, adsbfi, adsblol"
             ));
         }
         {

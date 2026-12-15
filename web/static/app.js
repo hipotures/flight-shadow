@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.13';
-import { FlightShadowScene } from './scene.js?v=5.13';
+import { LiveSkyLayer, detectWebXrCapabilities } from './live-sky.js?v=5.14';
+import { FlightShadowScene } from './scene.js?v=5.14';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.13';
-import { VrPanelRig } from './vr-panels.js?v=5.13';
+import { VrControllerManager } from './vr-controls.js?v=5.14';
+import { VrPanelRig } from './vr-panels.js?v=5.14';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -1581,9 +1581,9 @@ async function boot() {
       },
       cycleLiveProvider: () => {
         const cur = liveSky?.providerId || 'simulated';
-        const next = cur === 'adsblol' ? 'simulated' : 'adsblol';
+        const next = cur === 'adsbfi' ? 'simulated' : 'adsbfi';
         vrActions.setLiveProvider(next);
-        return next === 'adsblol' ? 'ADSB.lol' : 'Simulated';
+        return next === 'adsbfi' ? 'adsb.fi' : 'Simulated';
       },
       getSelectedLiveAircraft: () => (liveSky ? liveSky.getSelectedAircraft() : null),
       captureVrSnapshot: async () => captureVrSnapshot(),
