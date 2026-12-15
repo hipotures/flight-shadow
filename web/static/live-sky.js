@@ -426,8 +426,14 @@ export class LiveSkyLayer {
     c.height = 96;
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 8;
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
     const sp = new THREE.Sprite(mat);
+    sp.renderOrder = 10;
     sp.userData = { canvas: c, ctx: c.getContext('2d'), tex, lastKey: '' };
     return sp;
   }
@@ -493,9 +499,17 @@ export class LiveSkyLayer {
     c.width = 520;
     c.height = 172;
     const tex = new THREE.CanvasTexture(c);
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false });
+    tex.anisotropy = 8;
+    // Hardware depthTest: true + renderOrder 15 (< panel renderOrder 20 & flightCard 40)
+    // so closer spatial panels and the Pop-up Flight Card properly occlude distant sky labels.
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
     const sp = new THREE.Sprite(mat);
-    sp.renderOrder = 25;
+    sp.renderOrder = 15;
     sp.userData = { canvas: c, ctx: c.getContext('2d'), tex, lastKey: '' };
     return sp;
   }
