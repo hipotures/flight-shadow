@@ -12,8 +12,8 @@ import {
   searchAirports,
 } from './api.js';
 import { FEET_TO_METERS, haversineKm } from './geo.js';
-import { LiveSkyLayer, computeLandmarkErrorDeg, detectWebXrCapabilities } from './live-sky.js?v=5.18';
-import { FlightShadowScene } from './scene.js?v=5.18';
+import { LiveSkyLayer, computeLandmarkErrorDeg, detectWebXrCapabilities } from './live-sky.js?v=5.19';
+import { FlightShadowScene } from './scene.js?v=5.19';
 import {
   UNIT_PROFILES,
   altFromCanonicalFt,
@@ -31,8 +31,8 @@ import {
   normalizeUnitProfile,
   saveUnitProfile,
 } from './units.js';
-import { VrControllerManager } from './vr-controls.js?v=5.18';
-import { VrPanelRig } from './vr-panels.js?v=5.18';
+import { VrControllerManager } from './vr-controls.js?v=5.19';
+import { VrPanelRig } from './vr-panels.js?v=5.19';
 
 const WINDOW_PRESETS_SEC = [900, 3600, 10800, 21600, 43200, 86400, 259200, 604800];
 const FLOW_MODES = ['individual', 'streams', 'corridors', 'flow_field', 'auto'];
@@ -2038,18 +2038,73 @@ async function boot() {
         if (p) applyObserverProfile(p);
       });
     }
+    function parseLocalMapCoords(txt) {
+      if (!txt) return null;
+      const qm = txt.match(/[?&]lat=(-?\d+\.\d+)&lon=(-?\d+\.\d+)/i);
+      if (qm) return [Number(qm[1]), Number(qm[2])];
+      const hm = txt.match(/#map=\d+(?:\.\d+)?\/(-?\d+\.\d+)\/(-?\d+\.\d+)/i);
+      if (hm) return [Number(hm[1]), Number(hm[2])];
+      const am = txt.match(/\/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+      if (am) return [Number(am[1]), Number(am[2])];
+      const pm = txt.match(/^\s*(-?\d+\.\d+)\s*[,;\s]\s*(-?\d+\.\d+)\s*$/);
+      if (pm) return [Number(pm[1]), Number(pm[2])];
+      return null;
+    }
+
+    let editingProfileId = null;
+
     if ($('btn-live-manual-profile') && $('live-manual-form')) {
       $('btn-live-manual-profile').addEventListener('click', () => {
         const form = $('live-manual-form');
-        form.hidden = !form.hidden;
-        if (!form.hidden && liveSky.activeProfile) {
-          $('live-man-lat').value = liveSky.activeProfile.lat_deg.toFixed(5);
-          $('live-man-lon').value = liveSky.activeProfile.lon_deg.toFixed(5);
+        if (!form.hidden && editingProfileId === null) {
+          form.hidden = true;
+          return;
+        }
+        editingProfileId = null;
+        form.hidden = false;
+        $('live-man-name').value = '';
+        if ($('live-man-coords')) $('live-man-coords').value = '';
+        if (liveSky.activeProfile) {
+          $('live-man-lat').value = liveSky.activeProfile.lat_deg.toFixed(6);
+          $('live-man-lon').value = liveSky.activeProfile.lon_deg.toFixed(6);
           $('live-man-elev').value = Math.round(liveSky.activeProfile.elevation_m || 0);
           $('live-man-agl').value = (liveSky.activeProfile.height_above_ground_m || 1.7).toFixed(1);
         }
+        $('live-man-name')?.focus();
+      });
+      $('btn-live-edit-profile')?.addEventListener('click', () => {
+        const prof = liveSky.activeProfile;
+        if (!prof) return;
+        const form = $('live-manual-form');
+        if (!form.hidden && editingProfileId === prof.id) {
+          form.hidden = true;
+          editingProfileId = null;
+          return;
+        }
+        editingProfileId = prof.id;
+        form.hidden = false;
+        $('live-man-name').value = prof.name || '';
+        if ($('live-man-coords')) $('live-man-coords').value = '';
+        $('live-man-lat').value = prof.lat_deg.toFixed(6);
+        $('live-man-lon').value = prof.lon_deg.toFixed(6);
+        $('live-man-elev').value = Math.round(prof.elevation_m || 0);
+        $('live-man-agl').value = (prof.height_above_ground_m || 1.7).toFixed(1);
+        $('live-man-name')?.focus();
+      });
+      $('btn-live-del-profile')?.addEventListener('click', async () => {
+        const prof = liveSky.activeProfile;
+        if (!prof) return;
+        if (!confirm(`Delete observer profile "${prof.name}"?`)) return;
+        const r = await fetch(`/api/v1/observer-profiles/${encodeURIComponent(prof.id)}`, {
+          method: 'DELETE',
+        });
+        if (r.ok) {
+          localStorage.removeItem('fs_live_profile_id');
+          await loadObserverProfiles();
+        }
       });
       $('btn-live-man-cancel').addEventListener('click', () => {
+        editingProfileId = null;
         $('live-manual-form').hidden = true;
       });
       if ($('live-man-coords')) {
@@ -2058,10 +2113,10 @@ async function boot() {
           const txt = ($('live-man-coords').value || '').trim();
           if (manResolveTimer) clearTimeout(manResolveTimer);
           manResolveTimer = setTimeout(async () => {
-            const plain = txt.match(/^\s*(-?\d+\.\d+)\s*[,;\s]\s*(-?\d+\.\d+)\s*$/);
-            if (plain) {
-              $('live-man-lat').value = plain[1];
-              $('live-man-lon').value = plain[2];
+            const local = parseLocalMapCoords(txt);
+            if (local) {
+              $('live-man-lat').value = local[0].toFixed(6);
+              $('live-man-lon').value = local[1].toFixed(6);
               return;
             }
             if (txt.startsWith('http://') || txt.startsWith('https://')) {
@@ -2091,27 +2146,39 @@ async function boot() {
           alert('Enter valid WGS84 coordinates: Lat [-90, 90], Lon [-180, 180].');
           return;
         }
+        const existing = editingProfileId ? observerProfiles.find((p) => p.id === editingProfileId) : null;
         const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'custom';
-        const prof = {
-          id: `manual-${slug}-${Date.now().toString(36).slice(-4)}`,
-          name,
-          lat_deg: lat,
-          lon_deg: lon,
-          elevation_m: Number.isFinite(elev) ? elev : 0,
-          elevation_datum: 'MSL_ORTHOMETRIC',
-          height_above_ground_m: Number.isFinite(agl) ? Math.max(0, agl) : 1.7,
-          default_heading_deg: 0.0,
-          landmarks: [],
-          source: 'manual',
-        };
+        const prof = existing
+          ? {
+              ...existing,
+              name,
+              lat_deg: lat,
+              lon_deg: lon,
+              elevation_m: Number.isFinite(elev) ? elev : existing.elevation_m,
+              height_above_ground_m: Number.isFinite(agl) ? Math.max(0, agl) : existing.height_above_ground_m,
+            }
+          : {
+              id: `manual-${slug}-${Date.now().toString(36).slice(-4)}`,
+              name,
+              lat_deg: lat,
+              lon_deg: lon,
+              elevation_m: Number.isFinite(elev) ? elev : 0,
+              elevation_datum: 'MSL_ORTHOMETRIC',
+              height_above_ground_m: Number.isFinite(agl) ? Math.max(0, agl) : 1.7,
+              default_heading_deg: 0.0,
+              landmarks: [],
+              source: 'manual',
+            };
         const r = await fetch('/api/v1/observer-profiles', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(prof),
         });
         if (r.ok) {
+          editingProfileId = null;
           $('live-manual-form').hidden = true;
           $('live-man-name').value = '';
+          if ($('live-man-coords')) $('live-man-coords').value = '';
           await loadObserverProfiles(prof.id);
         } else {
           const err = await r.text();
@@ -2259,14 +2326,13 @@ async function boot() {
       async function resolveLandmarkInput(val) {
         const txt = (val || '').trim();
         if (!txt) return;
-        // Fast local match for plain "lat, lon"
-        const plain = txt.match(/^\s*(-?\d+\.\d+)\s*[,;\s]\s*(-?\d+\.\d+)\s*$/);
-        if (plain) {
-          lmLat.value = plain[1];
-          lmLon.value = plain[2];
+        const local = parseLocalMapCoords(txt);
+        if (local) {
+          lmLat.value = local[0].toFixed(6);
+          lmLon.value = local[1].toFixed(6);
           if (lmMsg) {
             lmMsg.hidden = false;
-            lmMsg.textContent = `Parsed: ${plain[1]}, ${plain[2]}`;
+            lmMsg.textContent = `Parsed: ${lmLat.value}, ${lmLon.value}`;
           }
           return;
         }
