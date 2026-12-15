@@ -1184,7 +1184,7 @@ export class LiveSkyLayer {
       const [hx, hy, hz] = enuToSkyDome(smoothEnu, domeR + 0.14);
       const [mx, my, mz] = enuToSkyDome(ac.measured_enu_m || smoothEnu, domeR + 0.28);
       const [ux, uy, uz] = enuToSkyDome(smoothEnu, domeR + 0.42);
-      const azEl = enuToAzEl(smoothEnu);
+      const azEl = enuToAzElRange(smoothEnu);
 
       // Orient billboards cleanly toward the observer at the sky dome center
       this._tmpPos.set(px, py, pz);
