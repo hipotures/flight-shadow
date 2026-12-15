@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="/assets/icon-192.png?v=1">
   <link rel="stylesheet" href="/vendor/the-mechanics/fonts.css">
   <link rel="stylesheet" href="/vendor/the-mechanics/the-mechanics.css">
-  <link rel="stylesheet" href="/static/styles.css?v=5.13">
+  <link rel="stylesheet" href="/static/styles.css?v=5.19">
   <script src="/vendor/aframe.min.js"></script>
   <script type="module" src="/vendor/the-mechanics/the-mechanics.js"></script>
 </head>
@@ -73,15 +73,17 @@
               </div>
             </div>
             <select id="live-profile-select" class="tm-select fs-select"></select>
-            <div class="fs-grid-3">
-              <button id="btn-live-manual-profile" class="tm-btn tm-btn--sm fs-nowrap" data-tm-tip="Add observer profile with manual coordinates">+Manual</button>
-              <button id="btn-live-phone-gps" class="tm-btn tm-btn--sm fs-nowrap" data-tm-tip="Use browser/phone geolocation">GPS</button>
-              <button id="btn-live-from-airport" class="tm-btn tm-btn--sm fs-nowrap" data-tm-tip="Create profile at current airport">+Apt</button>
+            <div class="fs-grid-prof-actions">
+              <button id="btn-live-manual-profile" class="tm-btn tm-btn--sm fs-nowrap" title="Create new observer profile">+New</button>
+              <button id="btn-live-edit-profile" class="tm-btn tm-btn--sm fs-nowrap" title="Rename or edit current profile (keeps landmarks)">Edit</button>
+              <button id="btn-live-phone-gps" class="tm-btn tm-btn--sm fs-nowrap" title="Use browser/phone geolocation">GPS</button>
+              <button id="btn-live-from-airport" class="tm-btn tm-btn--sm fs-nowrap" title="Create profile at current airport">+Apt</button>
+              <button id="btn-live-del-profile" class="tm-btn tm-btn--sm fs-nowrap" title="Delete selected observer profile">×</button>
             </div>
             <div class="fs-meta-line fs-mono" id="live-profile-coords">—</div>
             <div id="live-manual-form" class="fs-manual-form" hidden>
-              <input id="live-man-name" class="tm-input fs-input" type="text" placeholder="Profile name (e.g. Home Balcony)">
-              <input id="live-man-coords" class="tm-input fs-input" type="text" placeholder="Paste maps.app.goo.gl link or lat, lon">
+              <input id="live-man-name" class="tm-input fs-input" type="text" placeholder="Profile name (e.g. Home)">
+              <input id="live-man-coords" class="tm-input fs-input" type="text" placeholder="Paste OSM / maps.app.goo.gl link or lat, lon">
               <div class="fs-grid-2">
                 <input id="live-man-lat" class="tm-input fs-input fs-mono" type="number" step="0.0001" placeholder="Lat (-90..90)">
                 <input id="live-man-lon" class="tm-input fs-input fs-mono" type="number" step="0.0001" placeholder="Lon (-180..180)">
@@ -540,6 +542,6 @@
     <button id="btn-floating-ar" class="tm-btn tm-btn--primary fs-floating-ar" hidden>ENTER AR (MR)</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=5.18"></script>
+  <script type="module" src="/static/app.js?v=5.19"></script>
 </body>
 </html>

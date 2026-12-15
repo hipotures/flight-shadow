@@ -153,6 +153,12 @@ a-scene {
   gap: 4px;
 }
 
+.fs-grid-prof-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.85fr 0.85fr 34px;
+  gap: 4px;
+}
+
 .fs-grid-lm-actions {
   display: grid;
   grid-template-columns: 1.5fr 1fr 38px;
